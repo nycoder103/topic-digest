@@ -297,6 +297,20 @@ class TestRealConfigFiles:
 
         assert [entry.symbol for entry in entries] == ["IONQ", "RGTI", "QBTS", "QUBT"]
 
+    def test_quantum_topic_fetches_from_a_source_needing_no_api_key(self):
+        """Alpha Vantage's NEWS_SENTIMENT refuses free keys as a premium
+        endpoint (seen live in the 2026-12-04 workflow run), so the quantum
+        topic fetches from yahoo_finance, which takes no key.
+        """
+        config = load_topic(CONFIG_DIR / "quantum.yaml")
+        assert config.source.adapter == "yahoo_finance"
+        assert "api_key_env" not in config.source.options
+
+    def test_quantum_topic_labels_stories_bullish_neutral_bearish(self):
+        config = load_topic(CONFIG_DIR / "quantum.yaml")
+        assert config.story_labels.enabled is True
+        assert config.story_labels.labels == ["Bullish", "Neutral", "Bearish"]
+
 
 def _write_yaml(path: Path, data) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
