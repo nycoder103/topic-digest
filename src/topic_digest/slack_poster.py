@@ -29,9 +29,22 @@ def _header_block(digest: Digest) -> dict:
     }
 
 
+def _escape_mrkdwn(text: str) -> str:
+    """Escape the three characters Slack treats as control sequences in mrkdwn.
+
+    Applied to the model's reason, which is written from untrusted feed
+    text: unescaped, a reply containing `<https://...|...>` or `<!here>`
+    would render as a link or ping the channel.
+    """
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _story_block(story: StorySummary) -> dict:
     marker = f" {_DEGRADED_MARKER}" if story.degraded else ""
-    text = f"*<{story.article.url}|{story.article.title}>*{marker}\n{story.summary}"
+    label = f" [{story.label.label}]" if story.label else ""
+    text = f"*<{story.article.url}|{story.article.title}>*{label}{marker}\n{story.summary}"
+    if story.label:
+        text += f"\n_AI read: {_escape_mrkdwn(story.label.reason)}_"
     return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
 
 

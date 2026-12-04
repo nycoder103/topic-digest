@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 import pytest
 
 from topic_digest.config import SlackConfig
-from topic_digest.models import Article, ConceptPost, Digest, StorySummary
+from topic_digest.models import Article, ConceptPost, Digest, StoryLabel, StorySummary
 from topic_digest.slack_poster import post_digest
 
 FAKE_WEBHOOK = "https://hooks.slack.invalid/services/T000/B000/FAKE"
@@ -196,6 +196,68 @@ class TestPostDigestRequestShape:
 
         blocks = capture["json"]["blocks"]
         assert len(blocks) == 1 + len(_digest().stories) + 1  # header + stories + divider
+
+
+def _story_text(capture: dict, url: str) -> str:
+    texts = [b.get("text", {}).get("text", "") for b in capture["json"]["blocks"]]
+    return next(text for text in texts if url in text)
+
+
+class TestPostDigestStoryLabels:
+    def test_label_sits_on_the_headline_line(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        story = _story(label=StoryLabel(label="Bullish", reason="A contract adds revenue."))
+        post_digest(_digest(stories=[story]), _slack_config())
+
+        headline_line = _story_text(capture, story.article.url).split("\n")[0]
+        assert story.article.title in headline_line
+        assert "Bullish" in headline_line
+
+    def test_reason_is_shown_and_marked_as_the_models_read(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        story = _story(label=StoryLabel(label="Bullish", reason="A contract adds revenue."))
+        post_digest(_digest(stories=[story]), _slack_config())
+
+        text = _story_text(capture, story.article.url)
+        reason_line = next(line for line in text.split("\n") if "A contract adds revenue." in line)
+        assert "AI" in reason_line
+
+    def test_story_text_is_unchanged_by_a_label(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        story = _story(
+            summary="The source's own snippet.",
+            label=StoryLabel(label="Neutral", reason="No clear signal."),
+        )
+        post_digest(_digest(stories=[story]), _slack_config())
+
+        assert "\nThe source's own snippet." in _story_text(capture, story.article.url)
+
+    def test_unlabeled_story_renders_without_a_label_or_reason(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        story = _story(summary="Just the summary.")
+        post_digest(_digest(stories=[story]), _slack_config())
+
+        text = _story_text(capture, story.article.url)
+        assert text == f"*<{story.article.url}|{story.article.title}>*\nJust the summary."
+
+    def test_reason_cannot_inject_slack_links_or_mentions(self, monkeypatch):
+        """The reason is model output written from untrusted feed text."""
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        story = _story(
+            label=StoryLabel(label="Bearish", reason="See <https://evil.invalid|this> & <!here>")
+        )
+        post_digest(_digest(stories=[story]), _slack_config())
+
+        text = _story_text(capture, story.article.url)
+        assert "<https://evil.invalid" not in text
+        assert "<!here>" not in text
+        assert "&lt;!here&gt;" in text
+        assert "&amp;" in text
 
 
 class TestPostDigestErrorHandling:

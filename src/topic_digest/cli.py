@@ -2,7 +2,8 @@
 
 `topic-digest run <config path>` runs the full pipeline for one topic:
 fetch -> filter -> assemble stories -> pick/generate this week's concept
-post -> assemble into a Digest -> post to Slack. This is a single-topic
+post -> assemble into a Digest -> label the stories that made the cut (if
+the topic enables story_labels) -> post to Slack. This is a single-topic
 MVP; iterating over several topics in one run is out of scope here and can
 be added later as a thin loop around `run()` without changing it.
 """
@@ -10,6 +11,7 @@ be added later as a thin loop around `run()` without changing it.
 import argparse
 import logging
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from topic_digest.slack_poster import post_digest
 # names in source.adapter.
 from topic_digest.sources import alpha_vantage, build, yahoo_finance  # noqa: F401
 from topic_digest.story_assembly import assemble_story
+from topic_digest.story_labeling import label_stories
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +77,12 @@ def run(config_path: str) -> None:
     )
 
     digest = assemble_digest(topic_config, stories, concept_post, now)
+    # Labeled after truncation to max_stories, so the one labeling call only
+    # covers stories that will actually be posted.
+    digest = replace(
+        digest,
+        stories=label_stories(digest.stories, topic_config.story_labels, topic_config.llm),
+    )
     post_digest(digest, topic_config.slack)
 
 
