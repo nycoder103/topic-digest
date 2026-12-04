@@ -166,12 +166,12 @@ class BriefPoint:
 class WeeklyBrief:
     """What a week of stories adds up to, written by the LLM for a reader who won't open them.
 
-    This is the part of a digest meant to be read; the stories become links
-    for anyone who wants more. It's the model's own summary of what the
-    stories say, so a renderer presents it as that, apart from the links.
+    This is the part of a digest meant to be read: a few points, each a
+    different development and why it matters, while the stories become
+    links for anyone who wants more. It's the model's own summary of what
+    the stories say, so a renderer presents it as that, apart from the links.
     """
 
-    overview: str
     points: tuple[BriefPoint, ...] = ()
 
 

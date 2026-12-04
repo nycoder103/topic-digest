@@ -5,7 +5,9 @@ injected). build_concept_post() is tested with the google-genai client
 entirely mocked: no real call is ever made.
 """
 
+import logging
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -178,6 +180,82 @@ class TestBuildConceptPostGeneration:
         [(_, contents)] = fake_client.models.calls
         assert f"under {LESSON_MAX_WORDS} words" in contents
         assert "no headings" in contents
+
+    def test_lesson_prompt_asks_to_answer_its_title_first(self, monkeypatch):
+        """Slack can fold a long message after its first lines, and the first
+        real lesson spent those on a classical bit before reaching the qubit."""
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        fake_client = _FakeClient([_FakeResponse("ok")])
+        monkeypatch.setattr(
+            "topic_digest.concept_track.genai.Client", lambda **kwargs: fake_client
+        )
+
+        build_concept_post(_concept_track(), _llm(), "Example Topic", START)
+
+        [(_, contents)] = fake_client.models.calls
+        assert 'titled "Lesson A"' in contents
+        assert "answer the title directly" in contents
+
+    @pytest.mark.parametrize(
+        "first_line", ["**Lesson A**", "## Lesson A", "Lesson A", "*lesson a:*"]
+    )
+    def test_a_first_line_repeating_the_title_is_dropped(self, monkeypatch, first_line):
+        """The title is already posted above the lesson; asking the model to
+        answer the title made it print the title again first."""
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        fake_client = _FakeClient([_FakeResponse(f"{first_line}\n\nThe answer comes first.")])
+        monkeypatch.setattr(
+            "topic_digest.concept_track.genai.Client", lambda **kwargs: fake_client
+        )
+
+        post = build_concept_post(_concept_track(), _llm(), "Example Topic", START)
+
+        assert post.body == "The answer comes first."
+
+    def test_a_first_line_that_only_mentions_the_title_is_kept(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        body = "Lesson A is about one thing.\n\nMore."
+        fake_client = _FakeClient([_FakeResponse(body)])
+        monkeypatch.setattr(
+            "topic_digest.concept_track.genai.Client", lambda **kwargs: fake_client
+        )
+
+        post = build_concept_post(_concept_track(), _llm(), "Example Topic", START)
+
+        assert post.body == body
+
+    def test_lesson_length_is_logged(self, monkeypatch, caplog):
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        fake_client = _FakeClient([_FakeResponse("One two three.")])
+        monkeypatch.setattr(
+            "topic_digest.concept_track.genai.Client", lambda **kwargs: fake_client
+        )
+
+        with caplog.at_level(logging.INFO):
+            build_concept_post(_concept_track(), _llm(), "Example Topic", START)
+
+        assert any("3 words" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.parametrize("reason, warned", [("MAX_TOKENS", True), ("STOP", False)])
+    def test_lesson_the_model_stopped_early_is_still_posted_with_a_warning(
+        self, monkeypatch, caplog, reason, warned
+    ):
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        response = _FakeResponse("A classical bit is")
+        response.candidates = [SimpleNamespace(finish_reason=SimpleNamespace(name=reason))]
+        fake_client = _FakeClient([response])
+        monkeypatch.setattr(
+            "topic_digest.concept_track.genai.Client", lambda **kwargs: fake_client
+        )
+
+        with caplog.at_level(logging.WARNING):
+            post = build_concept_post(_concept_track(), _llm(), "Example Topic", START)
+
+        assert post.body == "A classical bit is"
+        cut_off = [r for r in caplog.records if "cut off" in r.getMessage()]
+        assert bool(cut_off) is warned
+        if warned:
+            assert reason in cut_off[0].getMessage()
 
     def test_retries_then_succeeds_within_max_retries(self, monkeypatch):
         monkeypatch.setenv("GEMINI_API_KEY", "fake-key")

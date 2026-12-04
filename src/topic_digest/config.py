@@ -325,8 +325,8 @@ class StoryLabelsSection:
 class WeeklyBriefSection:
     """Whether the LLM writes a short brief of what the week's stories add up to, and how.
 
-    The brief is the part of the digest meant to be read: an overview and a
-    few points, each pointing at the stories it came from, so the articles
+    The brief is the part of the digest meant to be read: a few points,
+    each pointing at the stories it came from, so the articles
     are only there for anyone who wants more. What the model should look
     for in a week of this topic's news is topic knowledge, so `prompt`
     lives in config; the pipeline adds the stories and the reply format

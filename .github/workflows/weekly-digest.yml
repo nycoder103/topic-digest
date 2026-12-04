@@ -6,7 +6,12 @@ on:
   # schedule is known.
   schedule:
     - cron: "0 9 * * 1"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: "Print the Slack message in this run's log instead of posting it"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +30,18 @@ jobs:
       - name: Install topic-digest
         run: pip install -e .
 
+      # A preview runs everything for real (live stories, real Gemini calls)
+      # but prints the Slack message in this log instead of posting it. Runs
+      # off main are always previews, so a branch can never post. The preview
+      # step is never given the Slack webhook.
+      - name: Preview quantum digest (not posted)
+        if: github.ref != 'refs/heads/main' || inputs.preview
+        run: topic-digest run config/quantum.yaml --preview
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
       - name: Run quantum digest
+        if: github.ref == 'refs/heads/main' && !inputs.preview
         run: topic-digest run config/quantum.yaml
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

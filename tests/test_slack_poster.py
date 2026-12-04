@@ -24,6 +24,7 @@ from topic_digest.slack_poster import (
     HEADER_TEXT_LIMIT,
     MAX_BLOCKS,
     SECTION_TEXT_LIMIT,
+    build_payload,
     post_digest,
 )
 
@@ -306,7 +307,6 @@ STORY_B = _story(
     summary="Snippet of story B.",
 )
 BRIEF = WeeklyBrief(
-    overview="A week of contracts.",
     points=(
         BriefPoint(text="Story A's company won a contract.", sources=(0,)),
         BriefPoint(text="Both point the same way.", sources=(0, 1)),
@@ -334,7 +334,7 @@ class TestPostDigestWithABrief:
         post_digest(_brief_digest(), _slack_config())
 
         brief_text = capture["json"]["blocks"][1]["text"]["text"]
-        assert brief_text.startswith("*The week in brief*\nA week of contracts.")
+        assert brief_text.startswith("*The week in brief*\n• Story A's")
         assert "• Story A's company won a contract. [1]" in brief_text
         assert "• Both point the same way. [1, 2]" in brief_text
         assert "• Funding stayed quiet.\n" in brief_text + "\n"
@@ -371,8 +371,10 @@ class TestPostDigestWithABrief:
         capture: dict = {}
         _patch_post(monkeypatch, capture=capture)
         brief = WeeklyBrief(
-            overview="**IonQ** & <!here>",
-            points=(BriefPoint(text="See <https://evil.invalid|this>.", sources=(0,)),),
+            points=(
+                BriefPoint(text="**IonQ** & <!here>", sources=(0,)),
+                BriefPoint(text="See <https://evil.invalid|this>.", sources=(0,)),
+            ),
         )
         post_digest(_brief_digest(brief=brief), _slack_config())
 
@@ -380,10 +382,10 @@ class TestPostDigestWithABrief:
         assert "*IonQ* &amp; &lt;!here&gt;" in brief_text
         assert "<https://evil.invalid" not in brief_text
 
-    def test_brief_with_no_overview_starts_with_its_points(self, monkeypatch):
+    def test_brief_is_its_title_and_one_bullet_per_point(self, monkeypatch):
         capture: dict = {}
         _patch_post(monkeypatch, capture=capture)
-        brief = WeeklyBrief(overview="", points=(BriefPoint(text="Only point.", sources=(0,)),))
+        brief = WeeklyBrief(points=(BriefPoint(text="Only point.", sources=(0,)),))
         post_digest(_brief_digest(brief=brief), _slack_config())
 
         brief_text = capture["json"]["blocks"][1]["text"]["text"]
@@ -521,3 +523,34 @@ class TestPostDigestNeverLogsTheWebhook:
 
         for record in caplog.records:
             assert FAKE_WEBHOOK not in record.getMessage()
+
+
+class TestBuildPayload:
+    """A preview prints this payload instead of posting it, so it has to be
+    exactly what post_digest sends, and it never needs the webhook."""
+
+    def test_is_exactly_what_post_digest_sends(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        digest = _brief_digest()
+
+        post_digest(digest, _slack_config())
+
+        assert build_payload(digest, _slack_config()) == capture["json"]
+
+    def test_needs_no_webhook(self, monkeypatch):
+        monkeypatch.delenv("SLACK_WEBHOOK_TEST_ONLY")
+        assert build_payload(_brief_digest(), _slack_config())["blocks"]
+
+    def test_empty_digest_has_no_payload(self):
+        assert build_payload(_digest(stories=[], concept_post=None), _slack_config()) is None
+
+
+class TestHeader:
+    def test_date_reads_naturally_with_no_leading_zero(self):
+        payload = build_payload(
+            _digest(generated_at=datetime(2026, 12, 4, tzinfo=UTC)), _slack_config()
+        )
+
+        assert payload["blocks"][0]["text"]["text"] == "Quantum Computing: December 4, 2026"
+        assert payload["text"] == "Quantum Computing: December 4, 2026"

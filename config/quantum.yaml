@@ -97,8 +97,8 @@ digest:
     - "Partnership"
     - "Market Move"
 
-# The part of the post meant to be read: a short overview of the week's
-# news and up to `max_points` points, each followed by the numbers of the
+# The part of the post meant to be read: up to `max_points` points, each a
+# different development and why it matters, followed by the numbers of the
 # "Read more" links it came from. One LLM call reads every story that passed
 # the relevance filter (newest first, up to 30), so the brief covers the
 # whole week while only the stories it cites are linked.
@@ -177,7 +177,10 @@ concept_track:
         genuinely different kind of state, and explain what measurement
         does to it, using a concrete, non-mathematical analogy. End with
         why this distinction is the reason quantum computers can't just
-        be described as "faster classical computers."
+        be described as "faster classical computers." Don't say a quantum
+        computer tries every possibility at once; that is the next most
+        common misconception. Its edge comes from interference: arranging
+        the computation so wrong answers cancel out and right ones add up.
 
     - slug: entanglement
       title: "Entanglement Is a Resource, Not a Signal"
