@@ -16,6 +16,7 @@ from topic_digest.weekly_brief import (
     MAX_BRIEF_STORIES,
     MAX_OVERVIEW_CHARS,
     MAX_POINT_CHARS,
+    MAX_SOURCES_PER_POINT,
     cite_stories,
     write_brief,
 )
@@ -205,6 +206,28 @@ class TestSuccessfulBrief:
 
         assert brief.points[0].sources == (1,)
 
+    def test_a_point_keeps_only_its_first_sources(self, gemini):
+        """One point citing five near-identical stories filled every link
+        and left the other points with none."""
+        gemini([_reply("Ov.", {"text": "P.", "sources": [2, 0, 1]})])
+
+        brief = write_brief([STORY_A, STORY_B, STORY_C], BRIEF, TOPIC, LLM)
+
+        assert MAX_SOURCES_PER_POINT == 2
+        assert brief.points[0].sources == (2, 0)
+
+    def test_a_point_citing_no_story_is_kept_and_logged(self, gemini, caplog):
+        gemini([_reply("Ov.", {"text": "Uncited.", "sources": ["seven"]})])
+
+        with caplog.at_level(logging.WARNING):
+            brief = write_brief([STORY_A], BRIEF, TOPIC, LLM)
+
+        assert brief.points == (BriefPoint(text="Uncited.", sources=()),)
+        assert any(
+            "cites no story" in r.getMessage() and "seven" in r.getMessage()
+            for r in caplog.records
+        )
+
     def test_point_without_text_is_dropped(self, gemini):
         gemini([_reply("Ov.", {"text": "  ", "sources": [0]}, {"text": "Kept.", "sources": []})])
 
@@ -215,6 +238,50 @@ class TestSuccessfulBrief:
     def test_overview_alone_is_enough(self, gemini):
         gemini([_reply("Quiet week.")])
         assert write_brief([STORY_A], BRIEF, TOPIC, LLM) == WeeklyBrief(overview="Quiet week.")
+
+
+OVERVIEW = (
+    "Security agencies and big tech firms warned everyone to upgrade encryption "
+    "against future quantum attacks."
+)
+REPEATS_IT = (
+    "Security agencies and big tech companies urged organizations to upgrade "
+    "encryption against future quantum attacks."
+)
+DIFFERENT = (
+    "Rigetti reached 99.5% two-qubit gate fidelity, a measure of how often "
+    "operations on pairs of qubits come out right."
+)
+
+
+class TestOverviewThatAPointRepeats:
+    """The first real post's overview and first point said the same thing.
+    The point carries the links, so the overview is the one dropped."""
+
+    def test_overview_a_point_repeats_is_dropped_and_the_point_kept(self, gemini, caplog):
+        gemini(
+            [
+                _reply(
+                    OVERVIEW,
+                    {"text": REPEATS_IT, "sources": [0]},
+                    {"text": DIFFERENT, "sources": [1]},
+                )
+            ]
+        )
+
+        with caplog.at_level(logging.WARNING):
+            brief = write_brief([STORY_A, STORY_B], BRIEF, TOPIC, LLM)
+
+        assert brief.overview == ""
+        assert [p.text for p in brief.points] == [REPEATS_IT, DIFFERENT]
+        assert any("repeats the overview" in r.getMessage() for r in caplog.records)
+
+    def test_overview_no_point_repeats_is_kept(self, gemini):
+        gemini([_reply(OVERVIEW, {"text": DIFFERENT, "sources": [1]})])
+
+        brief = write_brief([STORY_A, STORY_B], BRIEF, TOPIC, LLM)
+
+        assert brief.overview == OVERVIEW
 
 
 class TestPrompt:
@@ -233,6 +300,16 @@ class TestPrompt:
         assert "Other Wire" in prompt
         assert "IonQ (IONQ)" in prompt
         assert "A clean summary of the story." in prompt
+
+    def test_prompt_gives_the_overview_and_points_different_jobs(self, gemini):
+        client = gemini([_reply()])
+
+        write_brief([STORY_A], BRIEF, TOPIC, LLM)
+
+        [(_, prompt)] = client.models.calls
+        assert "Don't repeat the overview in a point" in prompt
+        assert "one or two stories" in prompt
+        assert "Every point must cite at least one story" in prompt
 
     def test_only_the_first_stories_up_to_the_cap_are_sent(self, gemini):
         client = gemini([_reply()])
@@ -318,6 +395,23 @@ class TestCiteStories:
 
         assert stories == [STORY_B, STORY_A]
         assert cited.points[1].sources == (1,)
+
+    def test_every_citing_point_gets_a_link_before_any_point_gets_a_second(self):
+        brief = WeeklyBrief(
+            overview="Ov.",
+            points=(
+                BriefPoint(text="First.", sources=(0, 1)),
+                BriefPoint(text="Second.", sources=(2,)),
+            ),
+        )
+
+        cited, stories = cite_stories(brief, [STORY_A, STORY_B, STORY_C], max_stories=2)
+
+        assert stories == [STORY_A, STORY_C]
+        assert cited.points == (
+            BriefPoint(text="First.", sources=(0,)),
+            BriefPoint(text="Second.", sources=(1,)),
+        )
 
     def test_brief_citing_nothing_keeps_the_first_stories(self):
         brief = WeeklyBrief(overview="Ov.", points=(BriefPoint(text="P."),))
