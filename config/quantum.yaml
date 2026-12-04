@@ -129,11 +129,13 @@ story_labels:
 #
 # `start_date` anchors which syllabus week it is: week_number is computed
 # as (today - start_date).days // 7, with no persisted state anywhere (see
-# topic_digest.concept_track). PLACEHOLDER: the maintainer will set the
-# real go-live date before enabling the weekly schedule.
+# topic_digest.concept_track). Set to Monday 2026-11-30 so the first digest
+# that actually posts starts at lesson 1: the earlier 2026-10-18 date ran
+# down six weeks of the syllabus while every run was failing before it
+# could post. Moving this date shifts every lesson after it.
 concept_track:
   enabled: true
-  start_date: 2026-10-18
+  start_date: 2026-11-30
   syllabus:
     - slug: what-is-a-qubit
       title: "What Is a Qubit?"
