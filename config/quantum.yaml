@@ -58,13 +58,13 @@ source:
 # ticker-based fetching: newsletter spam and "watchlist" content that
 # mentions a ticker without being news about the company.
 #
-# `min_body_chars` is a junk filter, not a summarization-fidelity gate:
-# stories are relayed as the source API reported them (title + its own
-# snippet + link), never expanded or rewritten by an LLM (story_labels
-# below only adds a tag beside a story, never touches its text), so there's no
-# "not enough material for the model to work with" threshold to protect.
-# This just screens out the near-empty snippets (a stub with no real
-# content) that aren't worth posting at all.
+# `min_body_chars` is a junk filter, not a summarization-fidelity gate: a
+# story's own text is never expanded or rewritten by an LLM (weekly_brief
+# below writes its own short summary across the week's stories, and
+# story_labels only adds a tag), so there's no "not enough material for the
+# model to work with" threshold to protect. This just screens out the
+# near-empty snippets (a stub with no real content) that aren't worth
+# posting or summarizing at all.
 relevance:
   keywords: []
   exclude_keywords:
@@ -75,13 +75,17 @@ relevance:
 
 # Shape and size limits for the weekly digest.
 #
+# `max_stories` caps the "Read more" links under the weekly brief (the
+# stories the brief cites, in the order it cites them). Without a brief, it
+# caps the newest stories posted with their own snippets instead.
+#
 # `taxonomy` is the fixed set of categories a story gets sorted into; it's
 # shown to the LLM as the only valid choices, so keep it short enough that
 # each one is genuinely distinct and a story doesn't have to guess between
 # two overlapping labels.
 digest:
   lookback_days: 7
-  max_stories: 3
+  max_stories: 5
   summary_sentences: 5
   decoder_terms: 3
   taxonomy:
@@ -93,9 +97,34 @@ digest:
     - "Partnership"
     - "Market Move"
 
-# An LLM tag shown beside each posted story, with a one-line reason. The
-# story text itself is still posted exactly as the source reported it; the
-# tag is marked in Slack as the model's read, not a fact.
+# The part of the post meant to be read: a short overview of the week's
+# news and up to `max_points` points, each followed by the numbers of the
+# "Read more" links it came from. One LLM call reads every story that passed
+# the relevance filter (newest first, up to 30), so the brief covers the
+# whole week while only the stories it cites are linked.
+#
+# `prompt` says what the model should look for in a week of this topic's
+# news; the pipeline adds the audience above, the stories, the length
+# limits and the reply format around it. Uses the `llm` section below. The
+# brief is best-effort: a missing key or a failed call posts the newest
+# stories with their snippets instead, rather than failing the run.
+weekly_brief:
+  enabled: true
+  max_points: 3
+  prompt: >
+    The reader is learning quantum computing, one short message a week, and
+    won't open the articles. The stories are news about publicly traded
+    quantum computing companies, so look past share-price moves to what the
+    week says about the field: hardware progress (qubit counts, error
+    rates, error correction), who is funding, buying or partnering with
+    whom, government programs, and where companies say they are on their
+    roadmaps. Group stories that say the same thing into one point, skip
+    stories that are only about a stock price, and don't predict prices.
+    This is a learning aid, not investment advice.
+
+# An LLM tag (e.g. [Bullish]) shown beside each posted story's link. The
+# story text is never changed by it; the model's one-line reason is asked
+# for but not posted, to keep the message short.
 #
 # `labels` is the fixed set the model must choose from (matched ignoring
 # case). `prompt` says what the model is judging; the pipeline adds the

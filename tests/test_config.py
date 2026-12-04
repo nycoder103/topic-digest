@@ -366,6 +366,13 @@ class TestRealConfigFiles:
         assert config.story_labels.enabled is True
         assert config.story_labels.labels == ["Bullish", "Neutral", "Bearish"]
 
+    def test_quantum_topic_leads_with_a_weekly_brief(self):
+        """The quantum digest is a weekly learning post: a short brief of the
+        week's news, then links to read more."""
+        config = load_topic(CONFIG_DIR / "quantum.yaml")
+        assert config.weekly_brief.enabled is True
+        assert config.weekly_brief.max_points <= 3
+
 
 def _write_yaml(path: Path, data) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
