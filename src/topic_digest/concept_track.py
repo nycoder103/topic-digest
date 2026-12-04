@@ -28,13 +28,29 @@ logger = logging.getLogger(__name__)
 # The lesson is one part of a weekly Slack message meant to be read in a
 # minute or two, so every lesson prompt gets the same note on length and
 # format. It's about the output channel, not the topic, so it lives here
-# rather than in each topic's config.
+# rather than in each topic's config. Slack can fold a long message after
+# its first lines, so the note also asks for the answer up front.
 LESSON_MAX_WORDS = 180
-_LESSON_FORMAT_NOTE = (
-    f"Keep it under {LESSON_MAX_WORDS} words: it is posted in a weekly Slack message "
-    "that someone reads in a minute or two. Use short plain paragraphs, with no "
-    "headings, tables or code blocks."
-)
+
+
+def _lesson_format_note(title: str) -> str:
+    return (
+        f'The lesson is titled "{title}". Open with one or two plain sentences that '
+        "answer the title directly, so a reader who stops there still has the answer; "
+        "any analogy comes after that. "
+        f"Keep it under {LESSON_MAX_WORDS} words: it is posted in a weekly Slack message "
+        "that someone reads in a minute or two. Use short plain paragraphs, with no "
+        "headings, tables or code blocks."
+    )
+
+
+def _finish_reason(response: object) -> str | None:
+    """Why the model stopped writing (e.g. "STOP", "MAX_TOKENS"), if it says."""
+    candidates = getattr(response, "candidates", None) or []
+    reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+    if reason is None:
+        return None
+    return getattr(reason, "name", None) or str(reason)
 
 
 class SyllabusExhausted:
@@ -82,13 +98,13 @@ def _completion_post(topic_name: str, lesson_count: int) -> ConceptPost:
 
 def _generate_lesson_post(lesson: Lesson, llm: LLMConfig) -> ConceptPost:
     client = genai.Client(api_key=os.environ[llm.api_key_env])
-    contents = f"{lesson.prompt.strip()}\n\n{_LESSON_FORMAT_NOTE}"
+    contents = f"{lesson.prompt.strip()}\n\n{_lesson_format_note(lesson.title)}"
 
     last_error: Exception | None = None
     for attempt in range(1, llm.max_retries + 1):
         try:
             response = client.models.generate_content(model=llm.model, contents=contents)
-            return ConceptPost(slug=lesson.slug, title=lesson.title, body=response.text)
+            body = response.text
         except Exception as exc:
             last_error = exc
             logger.warning(
@@ -98,6 +114,15 @@ def _generate_lesson_post(lesson: Lesson, llm: LLMConfig) -> ConceptPost:
                 llm.max_retries,
                 exc,
             )
+            continue
+
+        logger.info("Lesson %r: %s words", lesson.slug, len((body or "").split()))
+        reason = _finish_reason(response)
+        if reason not in (None, "STOP"):
+            logger.warning(
+                "Lesson %r may be cut off: the model stopped with %s", lesson.slug, reason
+            )
+        return ConceptPost(slug=lesson.slug, title=lesson.title, body=body)
 
     raise ConceptPostGenerationError(
         f"Gemini generation failed for lesson {lesson.slug!r} ({lesson.title!r}) "

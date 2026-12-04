@@ -177,7 +177,10 @@ concept_track:
         genuinely different kind of state, and explain what measurement
         does to it, using a concrete, non-mathematical analogy. End with
         why this distinction is the reason quantum computers can't just
-        be described as "faster classical computers."
+        be described as "faster classical computers." Don't say a quantum
+        computer tries every possibility at once; that is the next most
+        common misconception. Its edge comes from interference: arranging
+        the computation so wrong answers cancel out and right ones add up.
 
     - slug: entanglement
       title: "Entanglement Is a Resource, Not a Signal"
