@@ -15,7 +15,7 @@ import re
 import requests
 
 from topic_digest.config import SlackConfig
-from topic_digest.models import ConceptPost, Digest, StorySummary
+from topic_digest.models import ConceptPost, Digest, StorySummary, WeeklyBrief
 
 logger = logging.getLogger(__name__)
 
@@ -110,14 +110,40 @@ def _mrkdwn_from_model(text: str) -> str:
     return text.replace(_BOLD_MARK, "*")
 
 
+def _label(story: StorySummary) -> str:
+    return f" [{_escape_mrkdwn(story.label.label)}]" if story.label else ""
+
+
+def _brief_blocks(brief: WeeklyBrief) -> list[dict]:
+    """The overview, then one bullet per point with its story numbers, e.g. [1, 2]."""
+    lines = ["*The week in brief*"]
+    if brief.overview:
+        lines.append(_mrkdwn_from_model(brief.overview))
+        if brief.points:
+            lines.append("")
+    for point in brief.points:
+        refs = f" [{', '.join(str(i + 1) for i in point.sources)}]" if point.sources else ""
+        lines.append(f"• {_mrkdwn_from_model(point.text)}{refs}")
+    return _section_blocks("\n".join(lines))
+
+
+def _read_more_blocks(stories: list[StorySummary]) -> list[dict]:
+    """One numbered line per story: its link, publisher and tag, but no snippet."""
+    lines = ["*Read more*"]
+    for number, story in enumerate(stories, start=1):
+        article = story.article
+        title = _escape_mrkdwn(article.title)
+        publisher = f" ({_escape_mrkdwn(article.publisher)})" if article.publisher.strip() else ""
+        lines.append(f"{number}. <{article.url}|{title}>{publisher}{_label(story)}")
+    return _section_blocks("\n".join(lines))
+
+
 def _story_blocks(story: StorySummary) -> list[dict]:
+    """A story on its own, with its snippet: the layout when there's no brief."""
     marker = f" {_DEGRADED_MARKER}" if story.degraded else ""
-    label = f" [{story.label.label}]" if story.label else ""
     title = _escape_mrkdwn(story.article.title)
-    text = f"*<{story.article.url}|{title}>*{label}{marker}\n{_escape_mrkdwn(story.summary)}"
-    if story.label:
-        text += f"\n_AI read: {_escape_mrkdwn(story.label.reason)}_"
-    return _section_blocks(text)
+    headline = f"*<{story.article.url}|{title}>*{_label(story)}{marker}"
+    return _section_blocks(f"{headline}\n{_escape_mrkdwn(story.summary)}")
 
 
 def _concept_blocks(concept_post: ConceptPost) -> list[dict]:
@@ -127,8 +153,13 @@ def _concept_blocks(concept_post: ConceptPost) -> list[dict]:
 
 def _build_blocks(digest: Digest) -> list[dict]:
     blocks = [_header_block(digest)]
-    for story in digest.stories:
-        blocks.extend(_story_blocks(story))
+    if digest.brief is not None:
+        blocks.extend(_brief_blocks(digest.brief))
+        if digest.stories:
+            blocks.extend(_read_more_blocks(digest.stories))
+    else:
+        for story in digest.stories:
+            blocks.extend(_story_blocks(story))
     blocks.append({"type": "divider"})
     if digest.concept_post is not None:
         blocks.extend(_concept_blocks(digest.concept_post))

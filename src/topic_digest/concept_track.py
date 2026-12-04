@@ -7,9 +7,10 @@ week 0, and every run recomputes the same answer from today's date and that
 anchor. Revisit with real storage later if the syllabus ever needs to
 support, say, skipping a week without shifting every lesson after it.
 
-Generation (actually calling the LLM) is one of two places in this MVP a
-model is used; the other is topic_digest.story_labeling, which only adds a
-tag beside a story. News text itself is relayed as-is.
+Generation (actually calling the LLM) is one of three places in this MVP a
+model is used; the others are topic_digest.weekly_brief, which summarizes
+the week's stories, and topic_digest.story_labeling, which only adds a tag
+beside a story.
 """
 
 import logging

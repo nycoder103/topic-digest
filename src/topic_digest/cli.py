@@ -1,9 +1,11 @@
 """Command-line entry point for topic-digest.
 
 `topic-digest run <config path>` runs the full pipeline for one topic:
-fetch -> filter -> assemble stories -> pick/generate this week's concept
-post -> assemble into a Digest -> label the stories that made the cut (if
-the topic enables story_labels) -> post to Slack. This is a single-topic
+fetch -> filter -> assemble stories -> write the weekly brief (if the topic
+enables weekly_brief) -> pick/generate this week's concept post ->
+assemble into a Digest, keeping the stories the brief cites (or the newest
+ones without a brief) -> label those stories (if the topic enables
+story_labels) -> post to Slack. This is a single-topic
 MVP; iterating over several topics in one run is out of scope here and can
 be added later as a thin loop around `run()` without changing it.
 """
@@ -19,7 +21,7 @@ from topic_digest.concept_track import build_concept_post
 from topic_digest.config import ConfigError, TopicConfig, load_topic
 from topic_digest.filtering import filter_articles
 from topic_digest.logging_setup import configure_logging
-from topic_digest.models import ConceptPost, Digest, StorySummary
+from topic_digest.models import ConceptPost, Digest, StorySummary, WeeklyBrief
 from topic_digest.slack_poster import post_digest
 
 # Imported for their registration side effect only: each module registers
@@ -28,8 +30,13 @@ from topic_digest.slack_poster import post_digest
 from topic_digest.sources import alpha_vantage, build, yahoo_finance  # noqa: F401
 from topic_digest.story_assembly import assemble_story
 from topic_digest.story_labeling import label_stories
+from topic_digest.weekly_brief import cite_stories, write_brief
 
 logger = logging.getLogger(__name__)
+
+
+def newest_first(stories: list[StorySummary]) -> list[StorySummary]:
+    return sorted(stories, key=lambda story: story.article.published_at, reverse=True)
 
 
 def assemble_digest(
@@ -37,19 +44,28 @@ def assemble_digest(
     stories: list[StorySummary],
     concept_post: ConceptPost | None,
     generated_at: datetime,
+    brief: WeeklyBrief | None = None,
 ) -> Digest:
-    """Combine this week's stories and concept post into one Digest.
+    """Combine this week's stories, brief and concept post into one Digest.
 
-    Stories are ordered most-recent-first and truncated to
-    `topic_config.digest.max_stories`.
+    Stories are ordered most-recent-first. Without a brief, the first
+    `topic_config.digest.max_stories` are kept. With one, the stories it
+    cites are kept instead (see weekly_brief.cite_stories), so `brief`'s
+    sources must index into `stories` in that most-recent-first order.
     """
-    ordered = sorted(stories, key=lambda story: story.article.published_at, reverse=True)
+    ordered = newest_first(stories)
+    max_stories = topic_config.digest.max_stories
+    if brief is None:
+        kept = ordered[:max_stories]
+    else:
+        brief, kept = cite_stories(brief, ordered, max_stories)
     return Digest(
         topic_id=topic_config.topic.id,
         topic_name=topic_config.topic.name,
         generated_at=generated_at,
-        stories=ordered[: topic_config.digest.max_stories],
+        stories=kept,
         concept_post=concept_post,
+        brief=brief,
     )
 
 
@@ -70,13 +86,18 @@ def run(config_path: str) -> None:
     filtered = filter_articles(articles, topic_config.relevance)
     logger.info("%s article(s) passed the relevance filter", len(filtered))
 
-    stories = [assemble_story(article, topic_config.topic.id) for article in filtered]
+    stories = newest_first(
+        [assemble_story(article, topic_config.topic.id) for article in filtered]
+    )
+    # The brief reads the whole week, not just the stories that get posted:
+    # which stories to link is decided by what the brief cites.
+    brief = write_brief(stories, topic_config.weekly_brief, topic_config.topic, topic_config.llm)
 
     concept_post = build_concept_post(
         topic_config.concept_track, topic_config.llm, topic_config.topic.name, now.date()
     )
 
-    digest = assemble_digest(topic_config, stories, concept_post, now)
+    digest = assemble_digest(topic_config, stories, concept_post, now, brief)
     # Labeled after truncation to max_stories, so the one labeling call only
     # covers stories that will actually be posted.
     digest = replace(

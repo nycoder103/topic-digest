@@ -11,7 +11,15 @@ from datetime import UTC, datetime
 import pytest
 
 from topic_digest.config import SlackConfig
-from topic_digest.models import Article, ConceptPost, Digest, StoryLabel, StorySummary
+from topic_digest.models import (
+    Article,
+    BriefPoint,
+    ConceptPost,
+    Digest,
+    StoryLabel,
+    StorySummary,
+    WeeklyBrief,
+)
 from topic_digest.slack_poster import (
     HEADER_TEXT_LIMIT,
     MAX_BLOCKS,
@@ -258,15 +266,13 @@ class TestPostDigestStoryLabels:
         assert story.article.title in headline_line
         assert "Bullish" in headline_line
 
-    def test_reason_is_shown_and_marked_as_the_models_read(self, monkeypatch):
+    def test_reason_is_left_out_to_keep_the_post_short(self, monkeypatch):
         capture: dict = {}
         _patch_post(monkeypatch, capture=capture)
         story = _story(label=StoryLabel(label="Bullish", reason="A contract adds revenue."))
         post_digest(_digest(stories=[story]), _slack_config())
 
-        text = _story_text(capture, story.article.url)
-        reason_line = next(line for line in text.split("\n") if "A contract adds revenue." in line)
-        assert "AI" in reason_line
+        assert "A contract adds revenue." not in str(capture["json"])
 
     def test_story_text_is_unchanged_by_a_label(self, monkeypatch):
         capture: dict = {}
@@ -288,20 +294,100 @@ class TestPostDigestStoryLabels:
         text = _story_text(capture, story.article.url)
         assert text == f"*<{story.article.url}|{story.article.title}>*\nJust the summary."
 
-    def test_reason_cannot_inject_slack_links_or_mentions(self, monkeypatch):
-        """The reason is model output written from untrusted feed text."""
+
+
+STORY_A = _story(
+    article=_article(url="https://example.invalid/a", title="Story A"),
+    summary="Snippet of story A.",
+    label=StoryLabel(label="Bullish", reason="Good news."),
+)
+STORY_B = _story(
+    article=_article(url="https://example.invalid/b", title="Story B", publisher="Other Wire"),
+    summary="Snippet of story B.",
+)
+BRIEF = WeeklyBrief(
+    overview="A week of contracts.",
+    points=(
+        BriefPoint(text="Story A's company won a contract.", sources=(0,)),
+        BriefPoint(text="Both point the same way.", sources=(0, 1)),
+        BriefPoint(text="Funding stayed quiet.", sources=()),
+    ),
+)
+
+
+def _brief_digest(**overrides) -> Digest:
+    defaults = dict(
+        stories=[STORY_A, STORY_B],
+        brief=BRIEF,
+        concept_post=ConceptPost(slug="a", title="What Is a Qubit?", body="A qubit is..."),
+    )
+    defaults.update(overrides)
+    return _digest(**defaults)
+
+
+class TestPostDigestWithABrief:
+    """With a brief, the post is: brief, numbered links to read more, lesson."""
+
+    def test_brief_comes_right_after_the_header(self, monkeypatch):
         capture: dict = {}
         _patch_post(monkeypatch, capture=capture)
-        story = _story(
-            label=StoryLabel(label="Bearish", reason="See <https://evil.invalid|this> & <!here>")
-        )
-        post_digest(_digest(stories=[story]), _slack_config())
+        post_digest(_brief_digest(), _slack_config())
 
-        text = _story_text(capture, story.article.url)
-        assert "<https://evil.invalid" not in text
-        assert "<!here>" not in text
-        assert "&lt;!here&gt;" in text
-        assert "&amp;" in text
+        brief_text = capture["json"]["blocks"][1]["text"]["text"]
+        assert brief_text.startswith("*The week in brief*\nA week of contracts.")
+        assert "• Story A's company won a contract. [1]" in brief_text
+        assert "• Both point the same way. [1, 2]" in brief_text
+        assert "• Funding stayed quiet.\n" in brief_text + "\n"
+
+    def test_read_more_lists_each_story_as_a_numbered_link(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_brief_digest(), _slack_config())
+
+        read_more = capture["json"]["blocks"][2]["text"]["text"]
+        assert read_more.startswith("*Read more*\n")
+        assert "1. <https://example.invalid/a|Story A> (Example Wire) [Bullish]" in read_more
+        assert "2. <https://example.invalid/b|Story B> (Other Wire)" in read_more
+
+    def test_snippets_are_left_out_because_the_brief_covers_them(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_brief_digest(), _slack_config())
+
+        payload = str(capture["json"])
+        assert "Snippet of story A." not in payload
+        assert "Snippet of story B." not in payload
+
+    def test_lesson_follows_a_divider_after_the_links(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_brief_digest(), _slack_config())
+
+        blocks = capture["json"]["blocks"]
+        assert blocks[3]["type"] == "divider"
+        assert blocks[4]["text"]["text"].startswith("*What Is a Qubit?*")
+
+    def test_brief_text_is_escaped_and_converted_to_slack_formatting(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        brief = WeeklyBrief(
+            overview="**IonQ** & <!here>",
+            points=(BriefPoint(text="See <https://evil.invalid|this>.", sources=(0,)),),
+        )
+        post_digest(_brief_digest(brief=brief), _slack_config())
+
+        brief_text = capture["json"]["blocks"][1]["text"]["text"]
+        assert "*IonQ* &amp; &lt;!here&gt;" in brief_text
+        assert "<https://evil.invalid" not in brief_text
+
+    def test_brief_with_no_overview_starts_with_its_points(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        brief = WeeklyBrief(overview="", points=(BriefPoint(text="Only point.", sources=(0,)),))
+        post_digest(_brief_digest(brief=brief), _slack_config())
+
+        brief_text = capture["json"]["blocks"][1]["text"]["text"]
+        assert brief_text == "*The week in brief*\n• Only point. [1]"
 
 
 def _section_texts(capture: dict) -> list[str]:
