@@ -196,6 +196,34 @@ class TestBuildConceptPostGeneration:
         assert 'titled "Lesson A"' in contents
         assert "answer the title directly" in contents
 
+    @pytest.mark.parametrize(
+        "first_line", ["**Lesson A**", "## Lesson A", "Lesson A", "*lesson a:*"]
+    )
+    def test_a_first_line_repeating_the_title_is_dropped(self, monkeypatch, first_line):
+        """The title is already posted above the lesson; asking the model to
+        answer the title made it print the title again first."""
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        fake_client = _FakeClient([_FakeResponse(f"{first_line}\n\nThe answer comes first.")])
+        monkeypatch.setattr(
+            "topic_digest.concept_track.genai.Client", lambda **kwargs: fake_client
+        )
+
+        post = build_concept_post(_concept_track(), _llm(), "Example Topic", START)
+
+        assert post.body == "The answer comes first."
+
+    def test_a_first_line_that_only_mentions_the_title_is_kept(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        body = "Lesson A is about one thing.\n\nMore."
+        fake_client = _FakeClient([_FakeResponse(body)])
+        monkeypatch.setattr(
+            "topic_digest.concept_track.genai.Client", lambda **kwargs: fake_client
+        )
+
+        post = build_concept_post(_concept_track(), _llm(), "Example Topic", START)
+
+        assert post.body == body
+
     def test_lesson_length_is_logged(self, monkeypatch, caplog):
         monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
         fake_client = _FakeClient([_FakeResponse("One two three.")])

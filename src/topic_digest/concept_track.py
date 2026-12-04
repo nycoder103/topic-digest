@@ -15,6 +15,7 @@ beside a story.
 
 import logging
 import os
+import re
 from datetime import date
 
 from google import genai
@@ -35,13 +36,25 @@ LESSON_MAX_WORDS = 180
 
 def _lesson_format_note(title: str) -> str:
     return (
-        f'The lesson is titled "{title}". Open with one or two plain sentences that '
-        "answer the title directly, so a reader who stops there still has the answer; "
-        "any analogy comes after that. "
+        f'The lesson is titled "{title}". The title is shown above it, so don\'t repeat '
+        "it. Open with one or two plain sentences that answer the title directly, so a "
+        "reader who stops there still has the answer; any analogy comes after that. "
         f"Keep it under {LESSON_MAX_WORDS} words: it is posted in a weekly Slack message "
         "that someone reads in a minute or two. Use short plain paragraphs, with no "
         "headings, tables or code blocks."
     )
+
+
+_TITLE_MARKUP = re.compile(r"[#*_]+")
+
+
+def _without_repeated_title(body: str, title: str) -> str:
+    """Drop a first line that only repeats the title, which is posted above the lesson."""
+    first, _, rest = body.strip().partition("\n")
+    bare = _TITLE_MARKUP.sub("", first).strip().rstrip(":").strip()
+    if bare.casefold() == title.strip().casefold():
+        return rest.strip()
+    return body
 
 
 def _finish_reason(response: object) -> str | None:
@@ -104,7 +117,7 @@ def _generate_lesson_post(lesson: Lesson, llm: LLMConfig) -> ConceptPost:
     for attempt in range(1, llm.max_retries + 1):
         try:
             response = client.models.generate_content(model=llm.model, contents=contents)
-            body = response.text
+            body = _without_repeated_title(response.text or "", lesson.title)
         except Exception as exc:
             last_error = exc
             logger.warning(
@@ -116,7 +129,7 @@ def _generate_lesson_post(lesson: Lesson, llm: LLMConfig) -> ConceptPost:
             )
             continue
 
-        logger.info("Lesson %r: %s words", lesson.slug, len((body or "").split()))
+        logger.info("Lesson %r: %s words", lesson.slug, len(body.split()))
         reason = _finish_reason(response)
         if reason not in (None, "STOP"):
             logger.warning(
