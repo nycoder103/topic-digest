@@ -26,23 +26,22 @@ topic:
 # `options` is validated by the adapter itself (src/topic_digest/sources/),
 # not by this file's schema, so its shape is whatever that adapter needs.
 #
-# alpha_vantage takes the same ticker universe shape as yahoo_finance did
-# (inline `tickers:` or, as here, a path to a separate file, resolved
-# relative to this config file's own directory via load_tickers() in
-# config.py), plus `api_key_env`, naming the environment variable that
-# holds the Alpha Vantage API key (never the key itself; see
-# slack.webhook_env below for why).
+# yahoo_finance takes the ticker universe inline (`tickers:`) or, as here,
+# as a path to a separate file, resolved relative to this config file's
+# own directory via load_tickers() in config.py. It needs no API key.
 #
-# Switched from yahoo_finance to alpha_vantage: yahoo_finance scrapes an
-# endpoint Yahoo has never published or versioned as a stable API, while
-# Alpha Vantage's NEWS_SENTIMENT is an official, versioned API with its own
-# published contract. yahoo_finance.py is left intact as a working adapter
-# for topics that don't need the official API's quota and auth tradeoffs.
+# Back on yahoo_finance after a stint on alpha_vantage: Alpha Vantage's
+# NEWS_SENTIMENT is a premium endpoint that refuses free keys ("This is a
+# premium endpoint", seen in the 2026-12-04 Actions run), so every
+# scheduled run failed before posting. The tradeoff is the one that drove
+# the original switch: yfinance scrapes an endpoint Yahoo has never
+# published or versioned as a stable API, so a change on Yahoo's side can
+# break it. One ticker failing is logged and skipped, not fatal.
+# alpha_vantage.py stays as a working adapter for a topic with a premium key.
 source:
-  adapter: alpha_vantage
+  adapter: yahoo_finance
   options:
     tickers_file: tickers/quantum.yaml
-    api_key_env: ALPHA_VANTAGE_API_KEY
 
 # The filter a fetched article has to clear before it's worth summarizing.
 #
@@ -61,7 +60,8 @@ source:
 #
 # `min_body_chars` is a junk filter, not a summarization-fidelity gate:
 # stories are relayed as the source API reported them (title + its own
-# snippet + link), never expanded or rewritten by an LLM, so there's no
+# snippet + link), never expanded or rewritten by an LLM (story_labels
+# below only adds a tag beside a story, never touches its text), so there's no
 # "not enough material for the model to work with" threshold to protect.
 # This just screens out the near-empty snippets (a stub with no real
 # content) that aren't worth posting at all.
@@ -93,6 +93,33 @@ digest:
     - "Partnership"
     - "Market Move"
 
+# An LLM tag shown beside each posted story, with a one-line reason. The
+# story text itself is still posted exactly as the source reported it; the
+# tag is marked in Slack as the model's read, not a fact.
+#
+# `labels` is the fixed set the model must choose from (matched ignoring
+# case). `prompt` says what the model is judging; the pipeline adds the
+# label list, the stories, and the reply format around it. Uses the `llm`
+# section below. Labeling is best-effort: a missing key or a failed call
+# posts the digest without tags rather than failing the run.
+story_labels:
+  enabled: true
+  labels:
+    - Bullish
+    - Neutral
+    - Bearish
+  prompt: >
+    Each story below is recent news about one or more publicly traded
+    quantum computing companies. For each, judge how the news itself reads
+    for the named company's stock in the near term: Bullish if it is
+    plainly good news for the company (a contract, a funding round, an
+    earnings beat, a credible technical milestone), Bearish if it is
+    plainly bad news (a miss, dilution, a lawsuit, a delay), and Neutral if
+    it is mixed, minor, or not really about the company's prospects. This
+    is a reading aid for a learning group, not investment advice, so stay
+    with what the story says and don't predict price moves it doesn't
+    mention.
+
 # The running syllabus taught alongside the news. Each week (when there's
 # a lesson left to send) one entry here becomes a ConceptPost. Order is
 # the teaching order: every prompt below only assumes what earlier slugs
@@ -102,11 +129,13 @@ digest:
 #
 # `start_date` anchors which syllabus week it is: week_number is computed
 # as (today - start_date).days // 7, with no persisted state anywhere (see
-# topic_digest.concept_track). PLACEHOLDER: the maintainer will set the
-# real go-live date before enabling the weekly schedule.
+# topic_digest.concept_track). Set to Monday 2026-11-30 so the first digest
+# that actually posts starts at lesson 1: the earlier 2026-10-18 date ran
+# down six weeks of the syllabus while every run was failing before it
+# could post. Moving this date shifts every lesson after it.
 concept_track:
   enabled: true
-  start_date: 2026-10-18
+  start_date: 2026-11-30
   syllabus:
     - slug: what-is-a-qubit
       title: "What Is a Qubit?"

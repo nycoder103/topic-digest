@@ -7,7 +7,9 @@ real pipeline code, exercised end to end against a topic config written to
 a temp file.
 """
 
-from datetime import UTC, date, datetime
+import json
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 import yaml
@@ -52,9 +54,16 @@ def _register_fake_source():
     register("cli_test_fake_source")(_FakeSource)
 
 
+LESSON_PROMPT = "Teach lesson A."
+
+
 class _FakeGenAIModels:
-    def __init__(self, calls: list) -> None:
+    """Answers the lesson prompt with a lesson body and anything else
+    (the story-labeling prompt) with a label reply for story index 0."""
+
+    def __init__(self, calls: list, label_reply: object = None) -> None:
         self._calls = calls
+        self._label_reply = label_reply
 
     def generate_content(self, model, contents):
         self._calls.append(("generate_content", model, contents))
@@ -62,12 +71,20 @@ class _FakeGenAIModels:
         class _Response:
             text = "Generated lesson body."
 
-        return _Response()
+        if contents == LESSON_PROMPT:
+            return _Response()
+        if isinstance(self._label_reply, Exception):
+            raise self._label_reply
+        response = _Response()
+        response.text = self._label_reply or json.dumps(
+            [{"index": 0, "label": "Bullish", "reason": "A breakthrough lifts the outlook."}]
+        )
+        return response
 
 
 class _FakeGenAIClient:
-    def __init__(self, calls: list, **kwargs) -> None:
-        self.models = _FakeGenAIModels(calls)
+    def __init__(self, calls: list, label_reply: object = None, **kwargs) -> None:
+        self.models = _FakeGenAIModels(calls, label_reply)
 
 
 def _write_topic_config(tmp_path, **section_overrides) -> str:
@@ -84,8 +101,12 @@ def _write_topic_config(tmp_path, **section_overrides) -> str:
         },
         "concept_track": {
             "enabled": True,
-            "start_date": "2026-10-18",
-            "syllabus": [{"slug": "a", "title": "Lesson A", "prompt": "Teach lesson A."}],
+            # Anchored to the run's own date so week 0 (Lesson A, a real
+            # Gemini call) is always this week's lesson. A fixed date here
+            # rolls past the one-lesson syllabus a week later and silently
+            # turns these tests into "syllabus complete, no Gemini call".
+            "start_date": datetime.now(UTC).date().isoformat(),
+            "syllabus": [{"slug": "a", "title": "Lesson A", "prompt": LESSON_PROMPT}],
         },
         "llm": {
             "provider": "gemini",
@@ -100,7 +121,7 @@ def _write_topic_config(tmp_path, **section_overrides) -> str:
         },
     }
     for section, overrides in section_overrides.items():
-        data[section].update(overrides)
+        data.setdefault(section, {}).update(overrides)
     path = tmp_path / "topic.yaml"
     path.write_text(yaml.safe_dump(data))
     return str(path)
@@ -173,6 +194,95 @@ class TestCliRunOrchestration:
         blocks = posted["json"]["blocks"]
         assert any("Quantum Breakthrough Announced" in str(b) for b in blocks)
         assert any("Generated lesson body." in str(b) for b in blocks)
+
+
+STORY_LABELS = {
+    "enabled": True,
+    "labels": ["Bullish", "Neutral", "Bearish"],
+    "prompt": "Judge the likely read for the companies named in each story.",
+}
+
+
+def _patch_genai(monkeypatch, calls: list, label_reply: object = None) -> None:
+    def factory(**kwargs):
+        return _FakeGenAIClient(calls, label_reply, **kwargs)
+
+    monkeypatch.setattr("topic_digest.concept_track.genai.Client", factory)
+    monkeypatch.setattr("topic_digest.story_labeling.genai.Client", factory)
+
+
+def _record_slack_post(monkeypatch, calls: list) -> None:
+    def fake_post(url, json=None, timeout=None):
+        calls.append(("slack_post", url, json))
+
+        class _Response:
+            status_code = 200
+
+            def raise_for_status(self) -> None:
+                pass
+
+        return _Response()
+
+    monkeypatch.setattr("topic_digest.slack_poster.requests.post", fake_post)
+
+
+class TestCliRunStoryLabels:
+    @pytest.fixture(autouse=True)
+    def _env(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        monkeypatch.setenv("SLACK_WEBHOOK_TEST_ONLY", FAKE_WEBHOOK)
+
+    def test_posted_stories_are_labeled_after_the_lesson_and_before_the_slack_post(
+        self, tmp_path, monkeypatch
+    ):
+        calls: list = []
+        _patch_genai(monkeypatch, calls)
+        _record_slack_post(monkeypatch, calls)
+
+        cli.run(_write_topic_config(tmp_path, story_labels=STORY_LABELS))
+
+        assert [call[0] for call in calls] == ["generate_content", "generate_content", "slack_post"]
+        assert calls[0][2] == LESSON_PROMPT
+        payload = str(calls[-1][2])
+        assert "[Bullish]" in payload
+        assert "A breakthrough lifts the outlook." in payload
+
+    def test_only_the_stories_that_will_be_posted_are_sent_for_labeling(
+        self, tmp_path, monkeypatch
+    ):
+        older = replace(
+            FAKE_ARTICLE,
+            title="An Older Story",
+            url="https://example.invalid/articles/older",
+            published_at=FAKE_ARTICLE.published_at - timedelta(days=1),
+        )
+        monkeypatch.setattr(_FakeSource, "fetch", lambda self, since: [older, FAKE_ARTICLE])
+        calls: list = []
+        _patch_genai(monkeypatch, calls)
+        _record_slack_post(monkeypatch, calls)
+
+        cli.run(
+            _write_topic_config(tmp_path, story_labels=STORY_LABELS, digest={"max_stories": 1})
+        )
+
+        label_prompt = next(
+            call[2] for call in calls if call[0] == "generate_content" and call[2] != LESSON_PROMPT
+        )
+        assert "Quantum Breakthrough Announced" in label_prompt
+        assert "An Older Story" not in label_prompt
+
+    def test_digest_still_posts_unlabeled_when_labeling_fails(self, tmp_path, monkeypatch):
+        calls: list = []
+        _patch_genai(monkeypatch, calls, label_reply=RuntimeError("labeling is down"))
+        _record_slack_post(monkeypatch, calls)
+
+        cli.run(_write_topic_config(tmp_path, story_labels=STORY_LABELS))
+
+        assert calls[-1][0] == "slack_post"
+        payload = str(calls[-1][2])
+        assert "Quantum Breakthrough Announced" in payload
+        assert "Generated lesson body." in payload
+        assert "AI read" not in payload
 
 
 class TestCliConfigErrorHandling:

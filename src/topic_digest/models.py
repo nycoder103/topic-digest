@@ -97,6 +97,19 @@ class DecoderTerm:
 
 
 @dataclass(frozen=True)
+class StoryLabel:
+    """The LLM's read of one story: a label from a topic's fixed set, and why.
+
+    Kept apart from StorySummary.summary so the story text stays exactly what
+    the source reported. A renderer shows this beside the story, marked as
+    the model's read, never in place of it.
+    """
+
+    label: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class StorySummary:
     """The result of turning one Article into digest-ready content for one topic.
 
@@ -107,6 +120,9 @@ class StorySummary:
     something technically well-formed but not actually informative; carrying
     that signal forward lets a later stage decide to drop or flag the story
     instead of posting a confidently-worded summary of almost nothing.
+
+    `label` is None until (and unless) topic_digest.story_labeling tags the
+    story; labeling is optional per topic and best-effort per run.
     """
 
     article: Article
@@ -114,6 +130,7 @@ class StorySummary:
     summary: str
     decoder_terms: list[DecoderTerm]
     degraded: bool
+    label: StoryLabel | None = None
 
 
 @dataclass(frozen=True)
