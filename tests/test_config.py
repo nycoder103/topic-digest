@@ -257,6 +257,61 @@ class TestStoryLabelsSection:
             load_topic(_write_config(tmp_path, data))
 
 
+def _weekly_brief(**overrides) -> dict:
+    section = {
+        "enabled": True,
+        "prompt": "Say what this week's news adds up to for someone learning the field.",
+    }
+    section.update(overrides)
+    return section
+
+
+class TestWeeklyBriefSection:
+    def test_absent_section_means_no_brief(self, tmp_path):
+        config = load_topic(_write_config(tmp_path, _valid_config()))
+        assert config.weekly_brief.enabled is False
+
+    def test_enabled_section_is_parsed_with_three_points_by_default(self, tmp_path):
+        data = _valid_config()
+        data["weekly_brief"] = _weekly_brief()
+        config = load_topic(_write_config(tmp_path, data))
+
+        assert config.weekly_brief.enabled is True
+        assert "adds up to" in config.weekly_brief.prompt
+        assert config.weekly_brief.max_points == 3
+
+    def test_max_points_can_be_set(self, tmp_path):
+        data = _valid_config()
+        data["weekly_brief"] = _weekly_brief(max_points=5)
+        config = load_topic(_write_config(tmp_path, data))
+        assert config.weekly_brief.max_points == 5
+
+    def test_disabled_section_needs_no_prompt(self, tmp_path):
+        data = _valid_config()
+        data["weekly_brief"] = {"enabled": False}
+        config = load_topic(_write_config(tmp_path, data))
+        assert config.weekly_brief.enabled is False
+
+    @pytest.mark.parametrize("key", ["enabled", "prompt"])
+    def test_missing_key_when_enabled_names_it_in_the_error(self, tmp_path, key):
+        data = _valid_config()
+        section = _weekly_brief()
+        del section[key]
+        data["weekly_brief"] = section
+
+        with pytest.raises(ConfigError, match=f"weekly_brief.{key}"):
+            load_topic(_write_config(tmp_path, data))
+
+    @pytest.mark.parametrize("bad", [0, 6, "3", True])
+    def test_max_points_outside_one_to_five_is_rejected(self, tmp_path, bad):
+        """A brief is meant to be read in a minute; more than five points stops being brief."""
+        data = _valid_config()
+        data["weekly_brief"] = _weekly_brief(max_points=bad)
+
+        with pytest.raises(ConfigError, match="weekly_brief.max_points"):
+            load_topic(_write_config(tmp_path, data))
+
+
 class TestLoadTopicMalformedFile:
     def test_empty_file_raises_config_error(self, tmp_path):
         path = tmp_path / "empty.yaml"
