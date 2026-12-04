@@ -58,15 +58,12 @@ LESSON_PROMPT = "Teach lesson A."
 
 
 DEFAULT_BRIEF_REPLY = json.dumps(
-    {
-        "overview": "A week of breakthroughs.",
-        "points": [{"text": "A breakthrough was announced.", "sources": [0]}],
-    }
+    {"points": [{"text": "A week of breakthroughs.", "sources": [0]}]}
 )
 
 
 def _is_brief_prompt(contents: str) -> bool:
-    return '"overview"' in contents
+    return '"sources"' in contents
 
 
 class _FakeGenAIModels:
@@ -353,7 +350,7 @@ class TestCliRunWeeklyBrief:
         self, tmp_path, monkeypatch
     ):
         calls: list = []
-        reply = json.dumps({"overview": "Ov.", "points": [{"text": "P.", "sources": [2]}]})
+        reply = json.dumps({"points": [{"text": "P.", "sources": [2]}]})
         _patch_genai(monkeypatch, calls, brief_reply=reply)
         _record_slack_post(monkeypatch, calls)
 

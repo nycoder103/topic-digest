@@ -115,12 +115,8 @@ def _label(story: StorySummary) -> str:
 
 
 def _brief_blocks(brief: WeeklyBrief) -> list[dict]:
-    """The overview, then one bullet per point with its story numbers, e.g. [1, 2]."""
+    """One bullet per point, each with its story numbers, e.g. [1, 2]."""
     lines = ["*The week in brief*"]
-    if brief.overview:
-        lines.append(_mrkdwn_from_model(brief.overview))
-        if brief.points:
-            lines.append("")
     for point in brief.points:
         refs = f" [{', '.join(str(i + 1) for i in point.sources)}]" if point.sources else ""
         lines.append(f"• {_mrkdwn_from_model(point.text)}{refs}")

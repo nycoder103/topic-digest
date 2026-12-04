@@ -97,8 +97,8 @@ digest:
     - "Partnership"
     - "Market Move"
 
-# The part of the post meant to be read: a short overview of the week's
-# news and up to `max_points` points, each followed by the numbers of the
+# The part of the post meant to be read: up to `max_points` points, each a
+# different development and why it matters, followed by the numbers of the
 # "Read more" links it came from. One LLM call reads every story that passed
 # the relevance filter (newest first, up to 30), so the brief covers the
 # whole week while only the stories it cites are linked.
