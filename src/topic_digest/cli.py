@@ -11,6 +11,7 @@ be added later as a thin loop around `run()` without changing it.
 """
 
 import argparse
+import json
 import logging
 import sys
 from dataclasses import replace
@@ -22,7 +23,7 @@ from topic_digest.config import ConfigError, TopicConfig, load_topic
 from topic_digest.filtering import filter_articles
 from topic_digest.logging_setup import configure_logging
 from topic_digest.models import ConceptPost, Digest, StorySummary, WeeklyBrief
-from topic_digest.slack_poster import post_digest
+from topic_digest.slack_poster import build_payload, post_digest
 
 # Imported for their registration side effect only: each module registers
 # itself with topic_digest.sources under the adapter name a topic config
@@ -69,8 +70,13 @@ def assemble_digest(
     )
 
 
-def run(config_path: str) -> None:
-    """Run the full pipeline for one topic's config file."""
+def run(config_path: str, preview: bool = False) -> None:
+    """Run the full pipeline for one topic's config file.
+
+    With `preview`, everything runs for real except the last step: the
+    Slack message is printed to stdout as JSON instead of being posted, and
+    the webhook is never read.
+    """
     configure_logging()
     topic_config = load_topic(config_path)
 
@@ -104,6 +110,14 @@ def run(config_path: str) -> None:
         digest,
         stories=label_stories(digest.stories, topic_config.story_labels, topic_config.llm),
     )
+    if preview:
+        payload = build_payload(digest, topic_config.slack)
+        if payload is None:
+            logger.info("Digest for topic '%s' has nothing to post", topic_config.topic.id)
+        else:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        logger.info("Preview only: nothing was posted to Slack")
+        return
     post_digest(digest, topic_config.slack)
 
 
@@ -115,12 +129,17 @@ def main(argv: list[str] | None = None) -> None:
         "run", help="Fetch, filter, assemble, and post one topic's weekly digest."
     )
     run_parser.add_argument("config_path", help="Path to the topic's YAML config file.")
+    run_parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Print the Slack message as JSON instead of posting it.",
+    )
 
     args = parser.parse_args(argv)
 
     if args.command == "run":
         try:
-            run(args.config_path)
+            run(args.config_path, preview=args.preview)
         except ConfigError as exc:
             print(f"topic-digest: {exc}", file=sys.stderr)
             raise SystemExit(1) from None

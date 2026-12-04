@@ -174,22 +174,32 @@ def _build_blocks(digest: Digest) -> list[dict]:
     return blocks
 
 
+def build_payload(digest: Digest, slack: SlackConfig) -> dict | None:
+    """The Slack message for `digest`, or None if there's nothing to post.
+
+    This is exactly what post_digest sends, and it never reads the webhook,
+    so a preview can print it without the webhook being set at all.
+    """
+    if digest.is_empty:
+        return None
+    return {
+        "username": slack.username,
+        "icon_emoji": slack.icon_emoji,
+        "text": _title_line(digest),
+        "blocks": _build_blocks(digest),
+    }
+
+
 def post_digest(digest: Digest, slack: SlackConfig) -> bool:
     """POST digest to Slack, or skip and return False if there's nothing to post.
 
     Raises on a non-2xx response from Slack. Returns True once the POST has
     succeeded.
     """
-    if digest.is_empty:
+    payload = build_payload(digest, slack)
+    if payload is None:
         logger.info("Digest for topic '%s' has nothing to post; skipping", digest.topic_id)
         return False
-
-    payload = {
-        "username": slack.username,
-        "icon_emoji": slack.icon_emoji,
-        "text": _title_line(digest),
-        "blocks": _build_blocks(digest),
-    }
 
     response = requests.post(os.environ[slack.webhook_env], json=payload, timeout=30)
     if response.status_code >= 300:

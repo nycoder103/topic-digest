@@ -24,6 +24,7 @@ from topic_digest.slack_poster import (
     HEADER_TEXT_LIMIT,
     MAX_BLOCKS,
     SECTION_TEXT_LIMIT,
+    build_payload,
     post_digest,
 )
 
@@ -521,3 +522,24 @@ class TestPostDigestNeverLogsTheWebhook:
 
         for record in caplog.records:
             assert FAKE_WEBHOOK not in record.getMessage()
+
+
+class TestBuildPayload:
+    """A preview prints this payload instead of posting it, so it has to be
+    exactly what post_digest sends, and it never needs the webhook."""
+
+    def test_is_exactly_what_post_digest_sends(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        digest = _brief_digest()
+
+        post_digest(digest, _slack_config())
+
+        assert build_payload(digest, _slack_config()) == capture["json"]
+
+    def test_needs_no_webhook(self, monkeypatch):
+        monkeypatch.delenv("SLACK_WEBHOOK_TEST_ONLY")
+        assert build_payload(_brief_digest(), _slack_config())["blocks"]
+
+    def test_empty_digest_has_no_payload(self):
+        assert build_payload(_digest(stories=[], concept_post=None), _slack_config()) is None

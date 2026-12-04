@@ -384,6 +384,44 @@ class TestCliRunWeeklyBrief:
         assert FAKE_ARTICLE.snippet in payload
 
 
+class TestCliRunPreview:
+    """`--preview` runs the real pipeline but prints the Slack message
+    instead of posting it, so a run can be checked without reaching Slack."""
+
+    @pytest.fixture(autouse=True)
+    def _env(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        monkeypatch.delenv("SLACK_WEBHOOK_TEST_ONLY", raising=False)
+        monkeypatch.setattr(
+            _FakeSource, "fetch", lambda self, since: [OLDEST, NEWEST, MIDDLE]
+        )
+
+    def test_preview_prints_the_slack_message_and_posts_nothing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        calls: list = []
+        _patch_genai(monkeypatch, calls)
+        _record_slack_post(monkeypatch, calls)
+
+        cli.main(["run", _write_topic_config(tmp_path, weekly_brief=WEEKLY_BRIEF), "--preview"])
+
+        assert [c for c in calls if c[0] == "slack_post"] == []
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["text"].startswith("Quantum Computing: ")
+        assert "A week of breakthroughs." in payload["blocks"][1]["text"]["text"]
+
+    def test_without_preview_nothing_is_printed(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("SLACK_WEBHOOK_TEST_ONLY", FAKE_WEBHOOK)
+        calls: list = []
+        _patch_genai(monkeypatch, calls)
+        _record_slack_post(monkeypatch, calls)
+
+        cli.main(["run", _write_topic_config(tmp_path, weekly_brief=WEEKLY_BRIEF)])
+
+        assert calls[-1][0] == "slack_post"
+        assert capsys.readouterr().out == ""
+
+
 class TestCliConfigErrorHandling:
     def test_missing_required_section_exits_cleanly_without_a_traceback(self, tmp_path, capsys):
         bad_path = tmp_path / "bad.yaml"
