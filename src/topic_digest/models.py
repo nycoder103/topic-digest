@@ -101,8 +101,9 @@ class StoryLabel:
     """The LLM's read of one story: a label from a topic's fixed set, and why.
 
     Kept apart from StorySummary.summary so the story text stays exactly what
-    the source reported. A renderer shows this beside the story, marked as
-    the model's read, never in place of it.
+    the source reported. A renderer shows the label beside the story, never
+    in place of it; the reason is kept for the record but isn't posted, to
+    keep the weekly message short.
     """
 
     label: str
@@ -150,6 +151,31 @@ class ConceptPost:
 
 
 @dataclass(frozen=True)
+class BriefPoint:
+    """One point in a WeeklyBrief, and the stories it came from.
+
+    `sources` are positions in the Digest's `stories` list, so a renderer
+    can number each point's references to match the links it posts.
+    """
+
+    text: str
+    sources: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class WeeklyBrief:
+    """What a week of stories adds up to, written by the LLM for a reader who won't open them.
+
+    This is the part of a digest meant to be read; the stories become links
+    for anyone who wants more. It's the model's own summary of what the
+    stories say, so a renderer presents it as that, apart from the links.
+    """
+
+    overview: str
+    points: tuple[BriefPoint, ...] = ()
+
+
+@dataclass(frozen=True)
 class Digest:
     """One topic's complete output for one week: the unit that actually gets posted.
 
@@ -165,6 +191,7 @@ class Digest:
     generated_at: datetime
     stories: list[StorySummary]
     concept_post: ConceptPost | None = None
+    brief: WeeklyBrief | None = None
 
     @property
     def is_empty(self) -> bool:

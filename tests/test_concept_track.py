@@ -10,6 +10,7 @@ from datetime import date, timedelta
 import pytest
 
 from topic_digest.concept_track import (
+    LESSON_MAX_WORDS,
     SYLLABUS_EXHAUSTED,
     ConceptPostGenerationError,
     build_concept_post,
@@ -159,7 +160,24 @@ class TestBuildConceptPostGeneration:
         assert post.slug == "a"
         assert post.title == "Lesson A"
         assert post.body == "Generated lesson text."
-        assert fake_client.models.calls == [("gemini-2.5-flash-lite", "Teach lesson A.")]
+        [(model, contents)] = fake_client.models.calls
+        assert model == "gemini-2.5-flash-lite"
+        assert contents.startswith("Teach lesson A.")
+
+    def test_lesson_prompt_asks_for_a_short_lesson_fit_for_slack(self, monkeypatch):
+        """The lesson is one part of a weekly message read in a minute or two,
+        and Slack doesn't render Markdown headings or tables."""
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        fake_client = _FakeClient([_FakeResponse("ok")])
+        monkeypatch.setattr(
+            "topic_digest.concept_track.genai.Client", lambda **kwargs: fake_client
+        )
+
+        build_concept_post(_concept_track(), _llm(), "Example Topic", START)
+
+        [(_, contents)] = fake_client.models.calls
+        assert f"under {LESSON_MAX_WORDS} words" in contents
+        assert "no headings" in contents
 
     def test_retries_then_succeeds_within_max_retries(self, monkeypatch):
         monkeypatch.setenv("GEMINI_API_KEY", "fake-key")

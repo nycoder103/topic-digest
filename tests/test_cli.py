@@ -57,13 +57,27 @@ def _register_fake_source():
 LESSON_PROMPT = "Teach lesson A."
 
 
-class _FakeGenAIModels:
-    """Answers the lesson prompt with a lesson body and anything else
-    (the story-labeling prompt) with a label reply for story index 0."""
+DEFAULT_BRIEF_REPLY = json.dumps(
+    {
+        "overview": "A week of breakthroughs.",
+        "points": [{"text": "A breakthrough was announced.", "sources": [0]}],
+    }
+)
 
-    def __init__(self, calls: list, label_reply: object = None) -> None:
+
+def _is_brief_prompt(contents: str) -> bool:
+    return '"overview"' in contents
+
+
+class _FakeGenAIModels:
+    """Answers the lesson prompt with a lesson body, the weekly brief prompt
+    with a brief, and anything else (the story-labeling prompt) with a
+    label reply for story index 0. A reply that is an Exception is raised."""
+
+    def __init__(self, calls: list, label_reply: object = None, brief_reply: object = None):
         self._calls = calls
         self._label_reply = label_reply
+        self._brief_reply = brief_reply
 
     def generate_content(self, model, contents):
         self._calls.append(("generate_content", model, contents))
@@ -71,20 +85,26 @@ class _FakeGenAIModels:
         class _Response:
             text = "Generated lesson body."
 
-        if contents == LESSON_PROMPT:
+        if contents.startswith(LESSON_PROMPT):
             return _Response()
-        if isinstance(self._label_reply, Exception):
-            raise self._label_reply
+        if _is_brief_prompt(contents):
+            reply = self._brief_reply or DEFAULT_BRIEF_REPLY
+        else:
+            reply = self._label_reply or json.dumps(
+                [{"index": 0, "label": "Bullish", "reason": "A breakthrough lifts the outlook."}]
+            )
+        if isinstance(reply, Exception):
+            raise reply
         response = _Response()
-        response.text = self._label_reply or json.dumps(
-            [{"index": 0, "label": "Bullish", "reason": "A breakthrough lifts the outlook."}]
-        )
+        response.text = reply
         return response
 
 
 class _FakeGenAIClient:
-    def __init__(self, calls: list, label_reply: object = None, **kwargs) -> None:
-        self.models = _FakeGenAIModels(calls, label_reply)
+    def __init__(
+        self, calls: list, label_reply: object = None, brief_reply: object = None, **kwargs
+    ) -> None:
+        self.models = _FakeGenAIModels(calls, label_reply, brief_reply)
 
 
 def _write_topic_config(tmp_path, **section_overrides) -> str:
@@ -203,12 +223,15 @@ STORY_LABELS = {
 }
 
 
-def _patch_genai(monkeypatch, calls: list, label_reply: object = None) -> None:
+def _patch_genai(
+    monkeypatch, calls: list, label_reply: object = None, brief_reply: object = None
+) -> None:
     def factory(**kwargs):
-        return _FakeGenAIClient(calls, label_reply, **kwargs)
+        return _FakeGenAIClient(calls, label_reply, brief_reply, **kwargs)
 
     monkeypatch.setattr("topic_digest.concept_track.genai.Client", factory)
     monkeypatch.setattr("topic_digest.story_labeling.genai.Client", factory)
+    monkeypatch.setattr("topic_digest.weekly_brief.genai.Client", factory)
 
 
 def _record_slack_post(monkeypatch, calls: list) -> None:
@@ -242,10 +265,9 @@ class TestCliRunStoryLabels:
         cli.run(_write_topic_config(tmp_path, story_labels=STORY_LABELS))
 
         assert [call[0] for call in calls] == ["generate_content", "generate_content", "slack_post"]
-        assert calls[0][2] == LESSON_PROMPT
+        assert calls[0][2].startswith(LESSON_PROMPT)
         payload = str(calls[-1][2])
         assert "[Bullish]" in payload
-        assert "A breakthrough lifts the outlook." in payload
 
     def test_only_the_stories_that_will_be_posted_are_sent_for_labeling(
         self, tmp_path, monkeypatch
@@ -266,7 +288,9 @@ class TestCliRunStoryLabels:
         )
 
         label_prompt = next(
-            call[2] for call in calls if call[0] == "generate_content" and call[2] != LESSON_PROMPT
+            call[2]
+            for call in calls
+            if call[0] == "generate_content" and not call[2].startswith(LESSON_PROMPT)
         )
         assert "Quantum Breakthrough Announced" in label_prompt
         assert "An Older Story" not in label_prompt
@@ -283,6 +307,81 @@ class TestCliRunStoryLabels:
         assert "Quantum Breakthrough Announced" in payload
         assert "Generated lesson body." in payload
         assert "AI read" not in payload
+
+
+WEEKLY_BRIEF = {"enabled": True, "prompt": "Say what this week's news adds up to."}
+
+NEWEST = replace(FAKE_ARTICLE, title="Newest Story", url="https://example.invalid/newest")
+MIDDLE = replace(
+    FAKE_ARTICLE,
+    title="Middle Story",
+    url="https://example.invalid/middle",
+    published_at=FAKE_ARTICLE.published_at - timedelta(days=1),
+)
+OLDEST = replace(
+    FAKE_ARTICLE,
+    title="Oldest Story",
+    url="https://example.invalid/oldest",
+    published_at=FAKE_ARTICLE.published_at - timedelta(days=2),
+)
+
+
+class TestCliRunWeeklyBrief:
+    @pytest.fixture(autouse=True)
+    def _env(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+        monkeypatch.setenv("SLACK_WEBHOOK_TEST_ONLY", FAKE_WEBHOOK)
+        monkeypatch.setattr(
+            _FakeSource, "fetch", lambda self, since: [OLDEST, NEWEST, MIDDLE]
+        )
+
+    def test_brief_is_written_first_and_posted_before_the_links(self, tmp_path, monkeypatch):
+        calls: list = []
+        _patch_genai(monkeypatch, calls)
+        _record_slack_post(monkeypatch, calls)
+
+        cli.run(_write_topic_config(tmp_path, weekly_brief=WEEKLY_BRIEF))
+
+        prompts = [call[2] for call in calls if call[0] == "generate_content"]
+        assert _is_brief_prompt(prompts[0])
+        assert prompts[1].startswith(LESSON_PROMPT)
+        blocks = calls[-1][2]["blocks"]
+        assert "A week of breakthroughs." in blocks[1]["text"]["text"]
+        assert blocks[2]["text"]["text"].startswith("*Read more*")
+
+    def test_brief_reads_every_story_newest_first_and_only_cited_ones_are_linked(
+        self, tmp_path, monkeypatch
+    ):
+        calls: list = []
+        reply = json.dumps({"overview": "Ov.", "points": [{"text": "P.", "sources": [2]}]})
+        _patch_genai(monkeypatch, calls, brief_reply=reply)
+        _record_slack_post(monkeypatch, calls)
+
+        cli.run(_write_topic_config(tmp_path, weekly_brief=WEEKLY_BRIEF, digest={"max_stories": 1}))
+
+        brief_prompt = next(c[2] for c in calls if c[0] == "generate_content")
+        assert brief_prompt.index("[0] Newest Story") < brief_prompt.index("[2] Oldest Story")
+        payload = str(calls[-1][2])
+        assert "Oldest Story" in payload
+        assert "Newest Story" not in payload
+        assert "Middle Story" not in payload
+
+    def test_without_a_brief_the_newest_stories_post_with_their_snippets(
+        self, tmp_path, monkeypatch
+    ):
+        calls: list = []
+        _patch_genai(monkeypatch, calls, brief_reply=RuntimeError("brief is down"))
+        _record_slack_post(monkeypatch, calls)
+
+        cli.run(_write_topic_config(tmp_path, weekly_brief=WEEKLY_BRIEF, digest={"max_stories": 2}))
+
+        assert calls[-1][0] == "slack_post"
+        payload = str(calls[-1][2])
+        assert "The week in brief" not in payload
+        assert "Newest Story" in payload
+        assert "Middle Story" in payload
+        assert "Oldest Story" not in payload
+        assert FAKE_ARTICLE.snippet in payload
 
 
 class TestCliConfigErrorHandling:

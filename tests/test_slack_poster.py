@@ -11,8 +11,21 @@ from datetime import UTC, datetime
 import pytest
 
 from topic_digest.config import SlackConfig
-from topic_digest.models import Article, ConceptPost, Digest, StoryLabel, StorySummary
-from topic_digest.slack_poster import post_digest
+from topic_digest.models import (
+    Article,
+    BriefPoint,
+    ConceptPost,
+    Digest,
+    StoryLabel,
+    StorySummary,
+    WeeklyBrief,
+)
+from topic_digest.slack_poster import (
+    HEADER_TEXT_LIMIT,
+    MAX_BLOCKS,
+    SECTION_TEXT_LIMIT,
+    post_digest,
+)
 
 FAKE_WEBHOOK = "https://hooks.slack.invalid/services/T000/B000/FAKE"
 
@@ -65,21 +78,24 @@ def _digest(**overrides) -> Digest:
 
 
 class _FakeResponse:
-    def __init__(self, status_code: int = 200) -> None:
+    def __init__(self, status_code: int = 200, text: str = "ok") -> None:
         self.status_code = status_code
+        self.text = text
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             raise RuntimeError(f"simulated HTTP {self.status_code}")
 
 
-def _patch_post(monkeypatch, status_code: int = 200, capture: dict | None = None):
+def _patch_post(
+    monkeypatch, status_code: int = 200, capture: dict | None = None, text: str = "ok"
+):
     def fake_post(url, json=None, timeout=None):
         if capture is not None:
             capture["url"] = url
             capture["json"] = json
             capture["timeout"] = timeout
-        return _FakeResponse(status_code)
+        return _FakeResponse(status_code, text)
 
     monkeypatch.setattr("topic_digest.slack_poster.requests.post", fake_post)
 
@@ -198,6 +214,42 @@ class TestPostDigestRequestShape:
         assert len(blocks) == 1 + len(_digest().stories) + 1  # header + stories + divider
 
 
+def _lesson_text(monkeypatch, body: str) -> str:
+    capture: dict = {}
+    _patch_post(monkeypatch, capture=capture)
+    concept_post = ConceptPost(slug="a", title="T", body=body)
+    post_digest(_digest(stories=[], concept_post=concept_post), _slack_config())
+    return "\n".join(_section_texts(capture))
+
+
+class TestModelTextIsConvertedToSlackFormatting:
+    """Gemini writes Markdown; Slack's mrkdwn spells bold, bullets and
+    headings differently, so unconverted text shows stray ** and ##."""
+
+    def test_double_asterisk_bold_becomes_slack_bold(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "A **qubit** is not a coin.")
+        assert "A *qubit* is not a coin." in text
+
+    def test_single_asterisk_italic_becomes_slack_italic(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "It is *genuinely* different.")
+        assert "It is _genuinely_ different." in text
+
+    def test_heading_becomes_a_bold_line(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "## Why it matters\nBecause.")
+        assert "*Why it matters*\nBecause." in text
+
+    def test_bullets_become_slack_bullets(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "* first\n- second")
+        assert "• first\n• second" in text
+
+    def test_model_text_cannot_inject_slack_links_or_mentions(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "See <https://evil.invalid|this> & <!here>")
+        assert "<https://evil.invalid" not in text
+        assert "<!here>" not in text
+        assert "&lt;!here&gt;" in text
+        assert "&amp;" in text
+
+
 def _story_text(capture: dict, url: str) -> str:
     texts = [b.get("text", {}).get("text", "") for b in capture["json"]["blocks"]]
     return next(text for text in texts if url in text)
@@ -214,15 +266,13 @@ class TestPostDigestStoryLabels:
         assert story.article.title in headline_line
         assert "Bullish" in headline_line
 
-    def test_reason_is_shown_and_marked_as_the_models_read(self, monkeypatch):
+    def test_reason_is_left_out_to_keep_the_post_short(self, monkeypatch):
         capture: dict = {}
         _patch_post(monkeypatch, capture=capture)
         story = _story(label=StoryLabel(label="Bullish", reason="A contract adds revenue."))
         post_digest(_digest(stories=[story]), _slack_config())
 
-        text = _story_text(capture, story.article.url)
-        reason_line = next(line for line in text.split("\n") if "A contract adds revenue." in line)
-        assert "AI" in reason_line
+        assert "A contract adds revenue." not in str(capture["json"])
 
     def test_story_text_is_unchanged_by_a_label(self, monkeypatch):
         capture: dict = {}
@@ -244,20 +294,201 @@ class TestPostDigestStoryLabels:
         text = _story_text(capture, story.article.url)
         assert text == f"*<{story.article.url}|{story.article.title}>*\nJust the summary."
 
-    def test_reason_cannot_inject_slack_links_or_mentions(self, monkeypatch):
-        """The reason is model output written from untrusted feed text."""
+
+
+STORY_A = _story(
+    article=_article(url="https://example.invalid/a", title="Story A"),
+    summary="Snippet of story A.",
+    label=StoryLabel(label="Bullish", reason="Good news."),
+)
+STORY_B = _story(
+    article=_article(url="https://example.invalid/b", title="Story B", publisher="Other Wire"),
+    summary="Snippet of story B.",
+)
+BRIEF = WeeklyBrief(
+    overview="A week of contracts.",
+    points=(
+        BriefPoint(text="Story A's company won a contract.", sources=(0,)),
+        BriefPoint(text="Both point the same way.", sources=(0, 1)),
+        BriefPoint(text="Funding stayed quiet.", sources=()),
+    ),
+)
+
+
+def _brief_digest(**overrides) -> Digest:
+    defaults = dict(
+        stories=[STORY_A, STORY_B],
+        brief=BRIEF,
+        concept_post=ConceptPost(slug="a", title="What Is a Qubit?", body="A qubit is..."),
+    )
+    defaults.update(overrides)
+    return _digest(**defaults)
+
+
+class TestPostDigestWithABrief:
+    """With a brief, the post is: brief, numbered links to read more, lesson."""
+
+    def test_brief_comes_right_after_the_header(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_brief_digest(), _slack_config())
+
+        brief_text = capture["json"]["blocks"][1]["text"]["text"]
+        assert brief_text.startswith("*The week in brief*\nA week of contracts.")
+        assert "• Story A's company won a contract. [1]" in brief_text
+        assert "• Both point the same way. [1, 2]" in brief_text
+        assert "• Funding stayed quiet.\n" in brief_text + "\n"
+
+    def test_read_more_lists_each_story_as_a_numbered_link(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_brief_digest(), _slack_config())
+
+        read_more = capture["json"]["blocks"][2]["text"]["text"]
+        assert read_more.startswith("*Read more*\n")
+        assert "1. <https://example.invalid/a|Story A> (Example Wire) [Bullish]" in read_more
+        assert "2. <https://example.invalid/b|Story B> (Other Wire)" in read_more
+
+    def test_snippets_are_left_out_because_the_brief_covers_them(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_brief_digest(), _slack_config())
+
+        payload = str(capture["json"])
+        assert "Snippet of story A." not in payload
+        assert "Snippet of story B." not in payload
+
+    def test_lesson_follows_a_divider_after_the_links(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_brief_digest(), _slack_config())
+
+        blocks = capture["json"]["blocks"]
+        assert blocks[3]["type"] == "divider"
+        assert blocks[4]["text"]["text"].startswith("*What Is a Qubit?*")
+
+    def test_brief_text_is_escaped_and_converted_to_slack_formatting(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        brief = WeeklyBrief(
+            overview="**IonQ** & <!here>",
+            points=(BriefPoint(text="See <https://evil.invalid|this>.", sources=(0,)),),
+        )
+        post_digest(_brief_digest(brief=brief), _slack_config())
+
+        brief_text = capture["json"]["blocks"][1]["text"]["text"]
+        assert "*IonQ* &amp; &lt;!here&gt;" in brief_text
+        assert "<https://evil.invalid" not in brief_text
+
+    def test_brief_with_no_overview_starts_with_its_points(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        brief = WeeklyBrief(overview="", points=(BriefPoint(text="Only point.", sources=(0,)),))
+        post_digest(_brief_digest(brief=brief), _slack_config())
+
+        brief_text = capture["json"]["blocks"][1]["text"]["text"]
+        assert brief_text == "*The week in brief*\n• Only point. [1]"
+
+
+def _section_texts(capture: dict) -> list[str]:
+    return [b["text"]["text"] for b in capture["json"]["blocks"] if b["type"] == "section"]
+
+
+class TestPostDigestStaysWithinSlackLimits:
+    """Slack rejects the whole message (HTTP 400) if any one block breaks a limit.
+
+    The 2026-12-04 Weekly Digest run failed this way: the lesson is free
+    model text with no length cap, posted as one section block.
+    """
+
+    def test_long_lesson_is_split_across_sections_that_each_fit(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        paragraphs = [f"Paragraph {i}. " + "word " * 150 for i in range(10)]
+        concept_post = ConceptPost(slug="a", title="What Is a Qubit?", body="\n\n".join(paragraphs))
+        post_digest(_digest(stories=[], concept_post=concept_post), _slack_config())
+
+        texts = _section_texts(capture)
+        assert len(texts) > 1
+        assert all(len(text) <= SECTION_TEXT_LIMIT for text in texts)
+        assert texts[0].startswith("*What Is a Qubit?*")
+        joined = "\n\n".join(texts)
+        assert all(f"Paragraph {i}." in joined for i in range(10))
+        assert joined.count("word") == 1500
+
+    def test_a_split_lands_between_paragraphs_when_one_fits(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        first, second = "A" * 2000, "B" * 2000
+        concept_post = ConceptPost(slug="a", title="T", body=f"{first}\n\n{second}")
+        post_digest(_digest(stories=[], concept_post=concept_post), _slack_config())
+
+        texts = _section_texts(capture)
+        assert texts[0].endswith(first)
+        assert texts[1] == second
+
+    def test_one_unbroken_run_longer_than_the_limit_is_cut_hard(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        concept_post = ConceptPost(slug="a", title="T", body="x" * 7000)
+        post_digest(_digest(stories=[], concept_post=concept_post), _slack_config())
+
+        texts = _section_texts(capture)
+        assert all(len(text) <= SECTION_TEXT_LIMIT for text in texts)
+        assert "".join(texts).count("x") == 7000
+
+    def test_long_story_snippet_is_split_too(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        story = _story(summary="snippet " * 700)
+        post_digest(_digest(stories=[story]), _slack_config())
+
+        assert all(len(text) <= SECTION_TEXT_LIMIT for text in _section_texts(capture))
+
+    def test_header_text_is_cut_to_slacks_limit(self, monkeypatch):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_digest(topic_name="Q" * 200), _slack_config())
+
+        header = capture["json"]["blocks"][0]
+        assert len(header["text"]["text"]) <= HEADER_TEXT_LIMIT
+
+    def test_block_count_is_capped_and_the_cut_is_logged(self, monkeypatch, caplog):
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        stories = [
+            _story(article=_article(url=f"https://example.invalid/{i}", title=f"Story {i}"))
+            for i in range(60)
+        ]
+        with caplog.at_level("WARNING"):
+            post_digest(_digest(stories=stories), _slack_config())
+
+        assert len(capture["json"]["blocks"]) <= MAX_BLOCKS
+        assert any("block" in r.getMessage().lower() for r in caplog.records)
+
+    def test_payload_has_plain_text_for_notifications(self, monkeypatch):
+        """Slack shows top-level text in notifications and where blocks can't render."""
+        capture: dict = {}
+        _patch_post(monkeypatch, capture=capture)
+        post_digest(_digest(topic_name="Quantum Computing"), _slack_config())
+
+        assert "Quantum Computing" in capture["json"]["text"]
+
+    def test_feed_text_cannot_inject_slack_links_or_mentions(self, monkeypatch):
+        """Titles and snippets come from third-party feeds."""
         capture: dict = {}
         _patch_post(monkeypatch, capture=capture)
         story = _story(
-            label=StoryLabel(label="Bearish", reason="See <https://evil.invalid|this> & <!here>")
+            article=_article(title="Q&A <!channel>"),
+            summary="See <https://evil.invalid|this> & <!here>",
         )
         post_digest(_digest(stories=[story]), _slack_config())
 
         text = _story_text(capture, story.article.url)
-        assert "<https://evil.invalid" not in text
+        assert "<!channel>" not in text
         assert "<!here>" not in text
-        assert "&lt;!here&gt;" in text
-        assert "&amp;" in text
+        assert "<https://evil.invalid" not in text
+        assert "Q&amp;A &lt;!channel&gt;" in text
 
 
 class TestPostDigestErrorHandling:
@@ -265,6 +496,17 @@ class TestPostDigestErrorHandling:
         _patch_post(monkeypatch, status_code=500)
         with pytest.raises(RuntimeError):
             post_digest(_digest(), _slack_config())
+
+    def test_rejected_post_logs_slacks_status_and_reason(self, monkeypatch, caplog):
+        """Slack names the problem in the response body (e.g. invalid_blocks);
+        without it in the log, a failed run only says "400 Bad Request"."""
+        _patch_post(monkeypatch, status_code=400, text="invalid_blocks")
+        with caplog.at_level("ERROR"), pytest.raises(RuntimeError):
+            post_digest(_digest(), _slack_config())
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("400" in m and "invalid_blocks" in m for m in messages)
+        assert all(FAKE_WEBHOOK not in m for m in messages)
 
     def test_returns_true_on_success(self, monkeypatch):
         _patch_post(monkeypatch, status_code=200)

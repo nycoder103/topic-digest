@@ -322,6 +322,43 @@ class StoryLabelsSection:
 
 
 @dataclass(frozen=True)
+class WeeklyBriefSection:
+    """Whether the LLM writes a short brief of what the week's stories add up to, and how.
+
+    The brief is the part of the digest meant to be read: an overview and a
+    few points, each pointing at the stories it came from, so the articles
+    are only there for anyone who wants more. What the model should look
+    for in a week of this topic's news is topic knowledge, so `prompt`
+    lives in config; the pipeline adds the stories and the reply format
+    around it. The section is optional and defaults to disabled.
+
+    `max_points` is capped at 5: past that, it stops being a brief.
+    """
+
+    enabled: bool = False
+    prompt: str = ""
+    max_points: int = 3
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "WeeklyBriefSection":
+        enabled = _require(data, "enabled", "weekly_brief")
+        if not enabled:
+            return cls(enabled=False)
+
+        max_points = data.get("max_points", cls.max_points)
+        if isinstance(max_points, bool) or not isinstance(max_points, int):
+            raise ConfigError(f"weekly_brief.max_points must be a whole number: {max_points!r}")
+        if not 1 <= max_points <= 5:
+            raise ConfigError(f"weekly_brief.max_points must be from 1 to 5: {max_points}")
+
+        return cls(
+            enabled=True,
+            prompt=_require(data, "prompt", "weekly_brief"),
+            max_points=max_points,
+        )
+
+
+@dataclass(frozen=True)
 class SlackConfig:
     """Where and how a topic's digest gets posted.
 
@@ -369,10 +406,12 @@ class TopicConfig:
     llm: LLMConfig
     slack: SlackConfig
     story_labels: StoryLabelsSection = field(default_factory=StoryLabelsSection)
+    weekly_brief: WeeklyBriefSection = field(default_factory=WeeklyBriefSection)
 
     @classmethod
     def from_dict(cls, data: dict) -> "TopicConfig":
         story_labels = data.get("story_labels")
+        weekly_brief = data.get("weekly_brief")
         return cls(
             topic=TopicSection.from_dict(_require(data, "topic")),
             source=SourceSection.from_dict(_require(data, "source")),
@@ -385,6 +424,11 @@ class TopicConfig:
                 StoryLabelsSection.from_dict(story_labels)
                 if story_labels is not None
                 else StoryLabelsSection()
+            ),
+            weekly_brief=(
+                WeeklyBriefSection.from_dict(weekly_brief)
+                if weekly_brief is not None
+                else WeeklyBriefSection()
             ),
         )
 
