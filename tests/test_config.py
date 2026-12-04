@@ -199,6 +199,64 @@ class TestLoadTopicSemanticValidation:
             load_topic(path)
 
 
+def _story_labels(**overrides) -> dict:
+    section = {
+        "enabled": True,
+        "labels": ["Bullish", "Neutral", "Bearish"],
+        "prompt": "Judge the likely read for the companies named in each story.",
+    }
+    section.update(overrides)
+    return section
+
+
+class TestStoryLabelsSection:
+    def test_absent_section_means_labeling_is_disabled(self, tmp_path):
+        config = load_topic(_write_config(tmp_path, _valid_config()))
+        assert config.story_labels.enabled is False
+        assert config.story_labels.labels == []
+
+    def test_enabled_section_is_parsed(self, tmp_path):
+        data = _valid_config()
+        data["story_labels"] = _story_labels()
+        config = load_topic(_write_config(tmp_path, data))
+
+        assert config.story_labels.enabled is True
+        assert config.story_labels.labels == ["Bullish", "Neutral", "Bearish"]
+        assert "companies named" in config.story_labels.prompt
+
+    def test_disabled_section_needs_no_labels_or_prompt(self, tmp_path):
+        data = _valid_config()
+        data["story_labels"] = {"enabled": False}
+        config = load_topic(_write_config(tmp_path, data))
+        assert config.story_labels.enabled is False
+
+    @pytest.mark.parametrize("key", ["enabled", "labels", "prompt"])
+    def test_missing_key_when_enabled_names_it_in_the_error(self, tmp_path, key):
+        data = _valid_config()
+        section = _story_labels()
+        del section[key]
+        data["story_labels"] = section
+
+        with pytest.raises(ConfigError, match=f"story_labels.{key}"):
+            load_topic(_write_config(tmp_path, data))
+
+    def test_empty_label_list_is_rejected(self, tmp_path):
+        data = _valid_config()
+        data["story_labels"] = _story_labels(labels=[])
+
+        with pytest.raises(ConfigError, match="story_labels.labels"):
+            load_topic(_write_config(tmp_path, data))
+
+    def test_duplicate_labels_ignoring_case_are_rejected(self, tmp_path):
+        """Model output is matched to labels case-insensitively, so two
+        labels differing only in case would be indistinguishable."""
+        data = _valid_config()
+        data["story_labels"] = _story_labels(labels=["Bullish", "bullish", "Bearish"])
+
+        with pytest.raises(ConfigError, match="(?i)bullish"):
+            load_topic(_write_config(tmp_path, data))
+
+
 class TestLoadTopicMalformedFile:
     def test_empty_file_raises_config_error(self, tmp_path):
         path = tmp_path / "empty.yaml"

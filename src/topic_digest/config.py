@@ -278,6 +278,50 @@ class LLMConfig:
 
 
 @dataclass(frozen=True)
+class StoryLabelsSection:
+    """Whether the LLM tags each posted story with one label from a fixed set, and how.
+
+    The tag sits beside a story as the model's read of it; the story itself
+    is still relayed exactly as the source reported it. Which labels make
+    sense, and what the model should be judging, are topic knowledge (a
+    market-sentiment scale means nothing for an arXiv feed), so both live
+    in config. The section is optional and defaults to disabled.
+
+    Labels must be unique ignoring case because model output is matched to
+    them case-insensitively; two labels differing only in case would be
+    indistinguishable.
+    """
+
+    enabled: bool = False
+    labels: list[str] = field(default_factory=list)
+    prompt: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "StoryLabelsSection":
+        enabled = _require(data, "enabled", "story_labels")
+        if not enabled:
+            return cls(enabled=False)
+
+        labels = _require(data, "labels", "story_labels")
+        if not labels:
+            raise ConfigError("story_labels.labels must list at least one label")
+
+        folded = [str(label).casefold() for label in labels]
+        duplicates = sorted({label for label in labels if folded.count(str(label).casefold()) > 1})
+        if duplicates:
+            raise ConfigError(
+                "Duplicate label(s) in story_labels.labels (ignoring case): "
+                + ", ".join(duplicates)
+            )
+
+        return cls(
+            enabled=True,
+            labels=[str(label) for label in labels],
+            prompt=_require(data, "prompt", "story_labels"),
+        )
+
+
+@dataclass(frozen=True)
 class SlackConfig:
     """Where and how a topic's digest gets posted.
 
@@ -324,9 +368,11 @@ class TopicConfig:
     concept_track: ConceptTrackSection
     llm: LLMConfig
     slack: SlackConfig
+    story_labels: StoryLabelsSection = field(default_factory=StoryLabelsSection)
 
     @classmethod
     def from_dict(cls, data: dict) -> "TopicConfig":
+        story_labels = data.get("story_labels")
         return cls(
             topic=TopicSection.from_dict(_require(data, "topic")),
             source=SourceSection.from_dict(_require(data, "source")),
@@ -335,6 +381,11 @@ class TopicConfig:
             concept_track=ConceptTrackSection.from_dict(_require(data, "concept_track")),
             llm=LLMConfig.from_dict(_require(data, "llm")),
             slack=SlackConfig.from_dict(_require(data, "slack")),
+            story_labels=(
+                StoryLabelsSection.from_dict(story_labels)
+                if story_labels is not None
+                else StoryLabelsSection()
+            ),
         )
 
 
