@@ -20,45 +20,100 @@ logger = logging.getLogger(__name__)
 
 _DEGRADED_MARKER = "_(early/thin report)_"
 
+# Slack's Block Kit limits. Breaking any one of them makes Slack reject the
+# whole message with HTTP 400, so every block is built to stay inside them.
+SECTION_TEXT_LIMIT = 3000
+HEADER_TEXT_LIMIT = 150
+MAX_BLOCKS = 50
+
+# How much of Slack's error body to log on a rejected post. Slack names the
+# problem there (e.g. "invalid_blocks"); the body never contains the URL.
+_ERROR_BODY_CHARS = 300
+
+
+def _title_line(digest: Digest) -> str:
+    return f"{digest.topic_name}: {digest.generated_at.strftime('%B %d, %Y')}"
+
+
+def _cap(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
 
 def _header_block(digest: Digest) -> dict:
-    date_str = digest.generated_at.strftime("%B %d, %Y")
     return {
         "type": "header",
-        "text": {"type": "plain_text", "text": f"{digest.topic_name}: {date_str}"},
+        "text": {"type": "plain_text", "text": _cap(_title_line(digest), HEADER_TEXT_LIMIT)},
     }
+
+
+def _split_text(text: str, limit: int = SECTION_TEXT_LIMIT) -> list[str]:
+    """Split text into pieces of at most `limit` characters.
+
+    Cuts at the last paragraph break that fits, else the last line break,
+    else the last space, and only cuts mid-word for a run with no break at
+    all. Whitespace at a cut is dropped; nothing else is.
+    """
+    pieces = []
+    while len(text) > limit:
+        cut = -1
+        for separator in ("\n\n", "\n", " "):
+            cut = text.rfind(separator, 0, limit + 1)
+            if cut > 0:
+                break
+        if cut <= 0:
+            cut = limit
+        pieces.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    pieces.append(text)
+    return pieces
+
+
+def _section_blocks(text: str) -> list[dict]:
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": piece}}
+        for piece in _split_text(text)
+    ]
 
 
 def _escape_mrkdwn(text: str) -> str:
     """Escape the three characters Slack treats as control sequences in mrkdwn.
 
-    Applied to the model's reason, which is written from untrusted feed
-    text: unescaped, a reply containing `<https://...|...>` or `<!here>`
+    Applied to every piece of text that came from a feed or a model:
+    unescaped, a title or reply containing `<https://...|...>` or `<!here>`
     would render as a link or ping the channel.
     """
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _story_block(story: StorySummary) -> dict:
+def _story_blocks(story: StorySummary) -> list[dict]:
     marker = f" {_DEGRADED_MARKER}" if story.degraded else ""
     label = f" [{story.label.label}]" if story.label else ""
-    text = f"*<{story.article.url}|{story.article.title}>*{label}{marker}\n{story.summary}"
+    title = _escape_mrkdwn(story.article.title)
+    text = f"*<{story.article.url}|{title}>*{label}{marker}\n{_escape_mrkdwn(story.summary)}"
     if story.label:
         text += f"\n_AI read: {_escape_mrkdwn(story.label.reason)}_"
-    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+    return _section_blocks(text)
 
 
-def _concept_block(concept_post: ConceptPost) -> dict:
-    text = f"*{concept_post.title}*\n{concept_post.body}"
-    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+def _concept_blocks(concept_post: ConceptPost) -> list[dict]:
+    return _section_blocks(f"*{concept_post.title}*\n{concept_post.body}")
 
 
 def _build_blocks(digest: Digest) -> list[dict]:
     blocks = [_header_block(digest)]
-    blocks.extend(_story_block(story) for story in digest.stories)
+    for story in digest.stories:
+        blocks.extend(_story_blocks(story))
     blocks.append({"type": "divider"})
     if digest.concept_post is not None:
-        blocks.append(_concept_block(digest.concept_post))
+        blocks.extend(_concept_blocks(digest.concept_post))
+    if len(blocks) > MAX_BLOCKS:
+        logger.warning(
+            "Digest has %s blocks, over Slack's limit of %s; dropping the last %s",
+            len(blocks),
+            MAX_BLOCKS,
+            len(blocks) - MAX_BLOCKS,
+        )
+        blocks = blocks[:MAX_BLOCKS]
     return blocks
 
 
@@ -75,10 +130,18 @@ def post_digest(digest: Digest, slack: SlackConfig) -> bool:
     payload = {
         "username": slack.username,
         "icon_emoji": slack.icon_emoji,
+        "text": _title_line(digest),
         "blocks": _build_blocks(digest),
     }
 
     response = requests.post(os.environ[slack.webhook_env], json=payload, timeout=30)
+    if response.status_code >= 300:
+        logger.error(
+            "Slack rejected the digest for topic '%s': HTTP %s, %s",
+            digest.topic_id,
+            response.status_code,
+            response.text[:_ERROR_BODY_CHARS],
+        )
     response.raise_for_status()
     logger.info("Posted digest for topic '%s' to Slack", digest.topic_id)
     return True
