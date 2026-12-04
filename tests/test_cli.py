@@ -84,7 +84,11 @@ def _write_topic_config(tmp_path, **section_overrides) -> str:
         },
         "concept_track": {
             "enabled": True,
-            "start_date": "2026-10-18",
+            # Anchored to the run's own date so week 0 (Lesson A, a real
+            # Gemini call) is always this week's lesson. A fixed date here
+            # rolls past the one-lesson syllabus a week later and silently
+            # turns these tests into "syllabus complete, no Gemini call".
+            "start_date": datetime.now(UTC).date().isoformat(),
             "syllabus": [{"slug": "a", "title": "Lesson A", "prompt": "Teach lesson A."}],
         },
         "llm": {
