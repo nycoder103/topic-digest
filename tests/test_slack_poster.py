@@ -544,3 +544,13 @@ class TestBuildPayload:
 
     def test_empty_digest_has_no_payload(self):
         assert build_payload(_digest(stories=[], concept_post=None), _slack_config()) is None
+
+
+class TestHeader:
+    def test_date_reads_naturally_with_no_leading_zero(self):
+        payload = build_payload(
+            _digest(generated_at=datetime(2026, 12, 4, tzinfo=UTC)), _slack_config()
+        )
+
+        assert payload["blocks"][0]["text"]["text"] == "Quantum Computing: December 4, 2026"
+        assert payload["text"] == "Quantum Computing: December 4, 2026"

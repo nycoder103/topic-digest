@@ -33,7 +33,8 @@ _ERROR_BODY_CHARS = 300
 
 
 def _title_line(digest: Digest) -> str:
-    return f"{digest.topic_name}: {digest.generated_at.strftime('%B %d, %Y')}"
+    day = digest.generated_at
+    return f"{digest.topic_name}: {day:%B} {day.day}, {day.year}"
 
 
 def _cap(text: str, limit: int) -> str:
