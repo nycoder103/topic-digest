@@ -71,7 +71,7 @@ class _FakeGenAIModels:
         class _Response:
             text = "Generated lesson body."
 
-        if contents == LESSON_PROMPT:
+        if contents.startswith(LESSON_PROMPT):
             return _Response()
         if isinstance(self._label_reply, Exception):
             raise self._label_reply
@@ -242,7 +242,7 @@ class TestCliRunStoryLabels:
         cli.run(_write_topic_config(tmp_path, story_labels=STORY_LABELS))
 
         assert [call[0] for call in calls] == ["generate_content", "generate_content", "slack_post"]
-        assert calls[0][2] == LESSON_PROMPT
+        assert calls[0][2].startswith(LESSON_PROMPT)
         payload = str(calls[-1][2])
         assert "[Bullish]" in payload
         assert "A breakthrough lifts the outlook." in payload
@@ -266,7 +266,9 @@ class TestCliRunStoryLabels:
         )
 
         label_prompt = next(
-            call[2] for call in calls if call[0] == "generate_content" and call[2] != LESSON_PROMPT
+            call[2]
+            for call in calls
+            if call[0] == "generate_content" and not call[2].startswith(LESSON_PROMPT)
         )
         assert "Quantum Breakthrough Announced" in label_prompt
         assert "An Older Story" not in label_prompt

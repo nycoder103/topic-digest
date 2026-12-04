@@ -206,6 +206,42 @@ class TestPostDigestRequestShape:
         assert len(blocks) == 1 + len(_digest().stories) + 1  # header + stories + divider
 
 
+def _lesson_text(monkeypatch, body: str) -> str:
+    capture: dict = {}
+    _patch_post(monkeypatch, capture=capture)
+    concept_post = ConceptPost(slug="a", title="T", body=body)
+    post_digest(_digest(stories=[], concept_post=concept_post), _slack_config())
+    return "\n".join(_section_texts(capture))
+
+
+class TestModelTextIsConvertedToSlackFormatting:
+    """Gemini writes Markdown; Slack's mrkdwn spells bold, bullets and
+    headings differently, so unconverted text shows stray ** and ##."""
+
+    def test_double_asterisk_bold_becomes_slack_bold(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "A **qubit** is not a coin.")
+        assert "A *qubit* is not a coin." in text
+
+    def test_single_asterisk_italic_becomes_slack_italic(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "It is *genuinely* different.")
+        assert "It is _genuinely_ different." in text
+
+    def test_heading_becomes_a_bold_line(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "## Why it matters\nBecause.")
+        assert "*Why it matters*\nBecause." in text
+
+    def test_bullets_become_slack_bullets(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "* first\n- second")
+        assert "• first\n• second" in text
+
+    def test_model_text_cannot_inject_slack_links_or_mentions(self, monkeypatch):
+        text = _lesson_text(monkeypatch, "See <https://evil.invalid|this> & <!here>")
+        assert "<https://evil.invalid" not in text
+        assert "<!here>" not in text
+        assert "&lt;!here&gt;" in text
+        assert "&amp;" in text
+
+
 def _story_text(capture: dict, url: str) -> str:
     texts = [b.get("text", {}).get("text", "") for b in capture["json"]["blocks"]]
     return next(text for text in texts if url in text)

@@ -24,6 +24,18 @@ from topic_digest.models import ConceptPost
 logger = logging.getLogger(__name__)
 
 
+# The lesson is one part of a weekly Slack message meant to be read in a
+# minute or two, so every lesson prompt gets the same note on length and
+# format. It's about the output channel, not the topic, so it lives here
+# rather than in each topic's config.
+LESSON_MAX_WORDS = 180
+_LESSON_FORMAT_NOTE = (
+    f"Keep it under {LESSON_MAX_WORDS} words: it is posted in a weekly Slack message "
+    "that someone reads in a minute or two. Use short plain paragraphs, with no "
+    "headings, tables or code blocks."
+)
+
+
 class SyllabusExhausted:
     """Sentinel returned by pick_weekly_lesson() when the syllabus has no lesson left."""
 
@@ -69,11 +81,12 @@ def _completion_post(topic_name: str, lesson_count: int) -> ConceptPost:
 
 def _generate_lesson_post(lesson: Lesson, llm: LLMConfig) -> ConceptPost:
     client = genai.Client(api_key=os.environ[llm.api_key_env])
+    contents = f"{lesson.prompt.strip()}\n\n{_LESSON_FORMAT_NOTE}"
 
     last_error: Exception | None = None
     for attempt in range(1, llm.max_retries + 1):
         try:
-            response = client.models.generate_content(model=llm.model, contents=lesson.prompt)
+            response = client.models.generate_content(model=llm.model, contents=contents)
             return ConceptPost(slug=lesson.slug, title=lesson.title, body=response.text)
         except Exception as exc:
             last_error = exc

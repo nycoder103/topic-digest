@@ -10,6 +10,7 @@ anywhere else to leak from.
 
 import logging
 import os
+import re
 
 import requests
 
@@ -85,6 +86,30 @@ def _escape_mrkdwn(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+_HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
+_BULLET = re.compile(r"^(\s*)[*-]\s+", re.MULTILINE)
+_BOLD = re.compile(r"\*\*(\S(?:.*?\S)?)\*\*|__(\S(?:.*?\S)?)__")
+_ITALIC = re.compile(r"(?<![*\w])\*(\S(?:.*?\S)?)\*(?![*\w])")
+_BOLD_MARK = "\x00"
+
+
+def _mrkdwn_from_model(text: str) -> str:
+    """Escape model-written Markdown and convert it to Slack's mrkdwn.
+
+    Gemini writes **bold**, *italic*, `## headings` and `* bullets`; Slack
+    spells those *bold*, _italic_ and has no headings or list syntax, so
+    unconverted text shows stray symbols. Links are left as plain text on
+    purpose: a model reply is written from feed text and shouldn't be able
+    to add a clickable link of its own.
+    """
+    text = _escape_mrkdwn(text)
+    text = _HEADING.sub(lambda m: f"{_BOLD_MARK}{m.group(1).strip('*_ ')}{_BOLD_MARK}", text)
+    text = _BULLET.sub(lambda m: f"{m.group(1)}• ", text)
+    text = _BOLD.sub(lambda m: f"{_BOLD_MARK}{m.group(1) or m.group(2)}{_BOLD_MARK}", text)
+    text = _ITALIC.sub(lambda m: f"_{m.group(1)}_", text)
+    return text.replace(_BOLD_MARK, "*")
+
+
 def _story_blocks(story: StorySummary) -> list[dict]:
     marker = f" {_DEGRADED_MARKER}" if story.degraded else ""
     label = f" [{story.label.label}]" if story.label else ""
@@ -96,7 +121,8 @@ def _story_blocks(story: StorySummary) -> list[dict]:
 
 
 def _concept_blocks(concept_post: ConceptPost) -> list[dict]:
-    return _section_blocks(f"*{concept_post.title}*\n{concept_post.body}")
+    title = _escape_mrkdwn(concept_post.title)
+    return _section_blocks(f"*{title}*\n{_mrkdwn_from_model(concept_post.body)}")
 
 
 def _build_blocks(digest: Digest) -> list[dict]:
